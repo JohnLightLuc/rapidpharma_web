@@ -1,0 +1,1 @@
+Maquette interactive de référence : ouvrir `RapidPharma Pharmacie Web.html` dans un navigateur.
