@@ -2,40 +2,40 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
+use App\Api\ApiUserProvider;
+use App\Api\Counters;
 use App\Http\Controllers\Controller;
-use App\Models\Reservation;
-use App\Models\SearchCode;
-use App\Models\SearchDispatch;
-use App\Services\Activity;
+use Illuminate\Http\Request;
 
 class DashboardController extends Controller
 {
-    public function index()
+    public function __construct(private ApiClient $api) {}
+
+    /** Sans le droit « Tableau de bord », le membre arrive sur le premier écran qui lui est ouvert. */
+    public function index(Request $request)
     {
-        $p = auth('officine')->user()->pharmacy;
-        $today = now()->startOfDay();
+        $member = $request->user('officine');
+        if (! $member->can('home')) {
+            $first = collect(config('navigation'))->first(fn ($item) => $member->can($item[3]));
+
+            return redirect()->route($first[0] ?? 'profile.edit');
+        }
 
         return view('dashboard', [
-            'p' => $p,
-            'kpis' => [
-                ['Requêtes reçues', SearchDispatch::where('pharmacy_id', $p->id)->where('created_at', '>=', $today)->count(), 'inbox'],
-                ['Réponses envoyées', SearchDispatch::where('pharmacy_id', $p->id)->where('state', 'answered')->where('updated_at', '>=', $today)->count(), 'send'],
-                ['Codes remis', SearchCode::where('pharmacy_id', $p->id)->where('issued_at', '>=', $today)->count(), 'pin'],
-                ['Mises de côté', Reservation::where('pharmacy_id', $p->id)->where('created_at', '>=', $today)->count(), 'inventory_2'],
-            ],
-            'pending' => SearchDispatch::with('search')->where('pharmacy_id', $p->id)->whereIn('state', ['new', 'seen'])->latest()->limit(5)->get(),
-            'toPickup' => Reservation::with('client')->where('pharmacy_id', $p->id)->whereIn('status', ['to_confirm', 'to_pickup'])->orderBy('expires_at')->limit(5)->get(),
-            'box' => $p->box,
+            'd' => Counters::keep($this->api->get('dashboard')['data']),
+            'requests' => $member->can('reply') ? array_slice($this->api->get('requests', ['tab' => 'pending'])['data'], 0, 5) : null,
+            'reservations' => $member->can('retrait') ? array_slice($this->api->get('reservations', ['tab' => 'to_confirm'])['data'], 0, 5) : null,
         ]);
     }
 
-    /** Interrupteur « Disponible / Indisponible » : partagé avec l'application mobile. */
-    public function availability()
+    /** Interrupteur « Disponible / Indisponible », partagé avec l'application mobile. */
+    public function availability(Request $request)
     {
-        $p = auth('officine')->user()->pharmacy;
-        $p->update(['available' => ! $p->available]);
-        Activity::log($p->available ? 'Officine disponible' : 'Officine indisponible');
+        $available = ! $request->user('officine')->pharmacy['available'];
+        $this->api->put('availability', ['available' => $available]);
+        ApiUserProvider::forget();
 
-        return back();
+        return back()->with('status', $available ? 'Votre pharmacie reçoit de nouveau les requêtes des patients.' : 'Votre pharmacie ne reçoit plus de nouvelles requêtes.');
     }
 }

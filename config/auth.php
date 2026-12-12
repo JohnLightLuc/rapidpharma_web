@@ -1,8 +1,9 @@
 <?php
 
 return [
-    'defaults' => ['guard' => 'officine', 'passwords' => 'pharmacy_users'],
-    'guards' => ['officine' => ['driver' => 'session', 'provider' => 'pharmacy_users']],
-    'providers' => ['pharmacy_users' => ['driver' => 'eloquent', 'model' => App\Models\PharmacyUser::class]],
+    'defaults' => ['guard' => 'officine', 'passwords' => 'members'],
+    'guards' => ['officine' => ['driver' => 'session', 'provider' => 'members']],
+    // Comptes lus dans l'API (App\Api\ApiUserProvider) : même compte que l'application mobile.
+    'providers' => ['members' => ['driver' => 'api']],
     'passwords' => [],
 ];

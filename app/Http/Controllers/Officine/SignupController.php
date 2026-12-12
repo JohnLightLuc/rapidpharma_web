@@ -2,63 +2,155 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
+use App\Api\ApiUserProvider;
 use App\Http\Controllers\Controller;
-use App\Models\Pharmacy;
-use App\Models\PharmacyUser;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
+/**
+ * Inscription : 1. Pharmacie · 2. Titulaire · 3. Code reçu par le titulaire · 4. Documents.
+ * Les étapes restent dans la session et partent ensemble à l'API, qui fait la validation complète.
+ */
 class SignupController extends Controller
 {
-    /** Inscription en 3 étapes : 1. Officine · 2. Titulaire · 3. Documents. */
-    public function show(int $step = 1)
+    public const DOCUMENTS = ['autorisation' => 'Autorisation d\'exploitation', 'carte_ordre' => 'Carte de l\'Ordre du titulaire', 'facade' => 'Photo de la façade'];
+
+    public function __construct(private ApiClient $api) {}
+
+    public function show(Request $request, int $step = 1)
     {
-        return view('signup.step'.min(3, max(1, $step)), ['data' => session('signup', []), 'step' => $step]);
+        $data = $request->session()->get('signup', []);
+        // Une étape ne s'ouvre qu'une fois la précédente remplie.
+        $reached = match (true) {
+            isset($data['signup_token']) => 4,
+            isset($data['titulaire_phone']) => 3,
+            isset($data['name']) => 2,
+            default => 1,
+        };
+        if ($step < 1 || $step > $reached) {
+            return redirect()->route('signup.show', $reached);
+        }
+
+        return view('signup.step'.$step, [
+            'data' => $data,
+            'step' => $step,
+            'options' => $step === 1 ? $this->api->get('signup/options')['data'] : null,
+            'documents' => self::DOCUMENTS,
+        ]);
     }
 
     public function store(Request $request, int $step)
     {
-        $rules = [
-            1 => ['nom' => 'required|string|max:120', 'agrement' => 'required|string|max:60', 'commune' => 'required|string', 'quartier' => 'required|string', 'adresse' => 'required|string|max:200', 'tel' => 'required|string', 'email' => 'nullable|email', 'lat' => 'nullable|numeric', 'lng' => 'nullable|numeric'],
-            2 => ['titulaire' => 'required|string|max:120', 'ordre' => 'required|string|max:40', 'tel_titulaire' => 'required|string', 'email_titulaire' => 'nullable|email'],
-            3 => ['autorisation' => 'required|file|mimes:pdf,jpg,png|max:5120', 'carte_ordre' => 'required|file|mimes:pdf,jpg,png|max:5120', 'facade' => 'required|image|max:5120', 'cgu' => 'accepted'],
-        ][$step];
-        $data = $request->validate($rules);
+        return match ($step) {
+            1 => $this->pharmacy($request),
+            2 => $this->titulaire($request),
+            3 => $this->verify($request),
+            4 => $this->submit($request),
+            default => abort(404),
+        };
+    }
 
-        if ($step < 3) {
-            session(['signup' => array_merge(session('signup', []), $data)]);
+    /** Nouveau code pour le numéro du titulaire. */
+    public function resend(Request $request)
+    {
+        $phone = $request->session()->get('signup.titulaire_phone') ?? abort(404);
+        $this->api->post('signup/code', ['phone' => $phone]);
 
-            return redirect()->route('signup.show', $step + 1);
+        return back()->with('status', 'Un nouveau code a été envoyé.');
+    }
+
+    /** Suivi du dossier ; un complément est possible quand RapidPharma le demande. */
+    public function status(Request $request)
+    {
+        $application = $this->api->get('application')['data'];
+        if ($application['status'] === 'active') {
+            ApiUserProvider::forget(); // le compte gardé en session dit encore « en vérification »
+
+            return redirect()->route('dashboard');
         }
 
-        $s = session('signup');
-        $user = DB::transaction(function () use ($s, $request) {
-            $p = Pharmacy::create([
-                'code' => 'OFF-'.str_pad((string) (Pharmacy::max('id') + 101), 4, '0', STR_PAD_LEFT),
-                'name' => $s['nom'], 'agrement' => $s['agrement'], 'commune' => $s['commune'], 'quartier' => $s['quartier'],
-                'address' => $s['adresse'], 'phone' => $s['tel'], 'email' => $s['email'] ?? null, 'lat' => $s['lat'] ?? null, 'lng' => $s['lng'] ?? null,
-                'titulaire' => $s['titulaire'], 'titulaire_ordre' => $s['ordre'], 'status' => 'pending',
-            ]);
-            foreach (['autorisation', 'carte_ordre', 'facade'] as $t) {
-                $p->documents()->create(['type' => $t, 'path' => $request->file($t)->store('kyc/'.$p->id)]);
-            }
+        return view('signup.status', ['p' => $application, 'documents' => self::DOCUMENTS]);
+    }
 
-            return PharmacyUser::create(['pharmacy_id' => $p->id, 'name' => $s['titulaire'], 'phone' => $s['tel_titulaire'], 'email' => $s['email_titulaire'] ?? null, 'role' => 'titulaire', 'rights' => array_keys(config('rights'))]);
-        });
-        session()->forget('signup');
-        auth('officine')->login($user);
+    public function complete(Request $request)
+    {
+        $files = $request->validate(array_fill_keys(array_keys(self::DOCUMENTS), ['nullable', 'file', 'max:5120']));
+        if (! array_filter($files)) {
+            return back()->withErrors(['documents' => 'Choisissez au moins une pièce à envoyer.']);
+        }
+        $this->api->upload('application', $files);
+
+        return back()->with('status', 'Complément envoyé. Votre dossier repasse en vérification.');
+    }
+
+    private function pharmacy(Request $request)
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'agrement' => ['required', 'string', 'max:60'],
+            'ville' => ['required', 'string'],
+            'commune' => ['nullable', 'required_if:ville,Abidjan', 'string'],
+            'quartier' => ['required', 'string', 'max:120'],
+            'address' => ['nullable', 'string', 'max:200'],
+            'phone' => ['required', 'string', 'max:20'],
+            'email' => ['required', 'email', 'max:190'],
+            'lat' => ['required', 'numeric'],
+            'lng' => ['required', 'numeric'],
+        ], ['lat.required' => 'Indiquez la position de la pharmacie (bouton « Utiliser ma position »).', 'lng.required' => 'Indiquez la position de la pharmacie.']);
+        $this->keep($request, $data);
+
+        return redirect()->route('signup.show', 2);
+    }
+
+    private function titulaire(Request $request)
+    {
+        $data = $request->validate([
+            'titulaire' => ['required', 'string', 'max:120'],
+            'titulaire_ordre' => ['required', 'string', 'max:40'],
+            'titulaire_phone' => ['required', 'string', 'max:20'],
+            'titulaire_email' => ['nullable', 'email', 'max:190'],
+        ]);
+        $data['titulaire_phone'] = preg_replace('/\D/', '', $data['titulaire_phone']);
+        // Changer de numéro oblige à le vérifier de nouveau.
+        $this->keep($request, $data + ['signup_token' => null]);
+        $this->api->post('signup/code', ['phone' => $data['titulaire_phone']]);
+
+        return redirect()->route('signup.show', 3)->with('status', 'Un code a été envoyé au '.$data['titulaire_phone'].'.');
+    }
+
+    private function verify(Request $request)
+    {
+        $code = $request->validate(['code' => ['required', 'digits:6']])['code'];
+        $answer = $this->api->post('signup/verify', ['phone' => $request->session()->get('signup.titulaire_phone'), 'code' => $code])['data'];
+        $this->keep($request, ['signup_token' => $answer['signup_token']]);
+
+        return redirect()->route('signup.show', 4);
+    }
+
+    private function submit(Request $request)
+    {
+        $files = $request->validate([
+            'autorisation' => ['required', 'file', 'max:5120'],
+            'carte_ordre' => ['required', 'file', 'max:5120'],
+            'facade' => ['required', 'file', 'max:5120'],
+            'terms' => ['accepted'],
+        ], ['terms.accepted' => 'Acceptez les conditions pour envoyer le dossier.']);
+        unset($files['terms']);
+
+        $data = $request->session()->get('signup');
+        unset($data['titulaire_phone']);
+        $answer = $this->api->upload('signup', $files, $data + ['terms' => 1, 'device' => 'web'])['data'];
+
+        $request->session()->forget('signup');
+        $request->session()->regenerate();
+        $this->api->remember($answer['token']);
+        auth('officine')->login(ApiUserProvider::keep($answer['member']));
 
         return redirect()->route('signup.status');
     }
 
-    /** Suivi : Reçu → En vérification → Validé / Complément demandé / Refusé. */
-    public function status()
+    private function keep(Request $request, array $data): void
     {
-        $p = auth('officine')->user()->pharmacy->load('documents');
-        if ($p->status === 'active') {
-            return redirect()->route('dashboard');
-        }
-
-        return view('signup.status', compact('p'));
+        $request->session()->put('signup', array_filter([...$request->session()->get('signup', []), ...$data], fn ($value) => $value !== null && $value !== ''));
     }
 }

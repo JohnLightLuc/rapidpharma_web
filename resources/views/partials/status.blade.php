@@ -7,7 +7,7 @@ $map = [
     'new' => ['Nouveau', 'warn'], 'in_progress' => ['En cours', 'info'], 'waiting' => ['En attente', 'mute'], 'solved' => ['Résolu', 'ok'], 'closed' => ['Clôturé', 'mute'],
     'success' => ['Réussi', 'ok'], 'failed' => ['Échoué', 'ko'], 'refunded' => ['Remboursé', 'info'],
     'invited' => ['Invité', 'warn'], 'disabled' => ['Désactivé', 'ko'],
-    'review' => ['En relecture', 'warn'],
+    'review' => ['En relecture', 'warn'], 'draft' => ['Brouillon', 'mute'], 'refused' => ['Refusée', 'ko'], 'open' => ['Ouverte', 'info'],
     'to_confirm' => ['À confirmer', 'warn'], 'to_pickup' => ['À retirer', 'info'], 'picked' => ['Retirée', 'ok'], 'expired' => ['Expirée', 'mute'],
     'seen' => ['Vue', 'info'], 'ignored' => ['Ignorée', 'mute'], 'published' => ['Publié', 'ok'], 'reported' => ['Signalé', 'ko'],
 ];

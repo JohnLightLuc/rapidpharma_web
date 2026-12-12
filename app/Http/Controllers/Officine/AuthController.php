@@ -2,62 +2,89 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
+use App\Api\ApiException;
+use App\Api\ApiUserProvider;
 use App\Http\Controllers\Controller;
-use App\Models\PharmacyUser;
-use App\Services\Activity;
-use App\Services\OtpService;
 use Illuminate\Http\Request;
 
+/** Connexion par code, avec le même compte que l'application mobile. Durée, essais et blocage : règles de l'API. */
 class AuthController extends Controller
 {
-    public function __construct(private OtpService $otp) {}
+    public function __construct(private ApiClient $api) {}
 
     public function show(Request $request)
     {
-        return view('auth.login', ['mode' => $request->get('mode', 'tel'), 'sent' => session('otp_user') !== null]);
+        $otp = $request->session()->get('otp');
+
+        return view('auth.login', [
+            'mode' => $otp['mode'] ?? ($request->get('mode') === 'email' ? 'email' : 'tel'),
+            'otp' => $otp,
+            'resend' => $otp ? max(0, $otp['resend_at'] - now()->timestamp) : 0,
+        ]);
     }
 
-    /** Connexion par téléphone (SMS) ou e-mail. Même compte que l'application mobile. */
     public function send(Request $request)
     {
-        $data = $request->validate(['mode' => ['required', 'in:tel,email'], 'login' => ['required', 'string', 'max:120']]);
-        $q = PharmacyUser::where('active', true);
-        $data['mode'] === 'tel'
-            ? $q->where('phone', 'like', '%'.substr(preg_replace('/\D/', '', $data['login']), -10))
-            : $q->where('email', mb_strtolower($data['login']));
-        if ($u = $q->first()) {
-            $this->otp->send($u, $data['mode']);
-            session(['otp_user' => $u->id]);
-        } else {
-            session(['otp_user' => 0]);
-        }
+        $data = $request->validate(['mode' => ['required', 'in:tel,email'], 'login' => ['required', 'string', 'max:190']]);
+        $login = $data['mode'] === 'tel' ? preg_replace('/\D/', '', $data['login']) : trim($data['login']);
+        $answer = $this->api->post('auth/code', [$this->field($data['mode']) => $login])['data'];
+        $request->session()->put('otp', ['mode' => $data['mode'], 'login' => $login, 'resend_at' => now()->timestamp + $answer['resend_in']]);
 
-        return back()->withInput()->with('status', 'Si ce compte existe, un code vient d\'être envoyé.');
+        return redirect()->route('login')->with('status', 'Si ce compte existe, un code vient d\'être envoyé.');
     }
 
     public function verify(Request $request)
     {
-        $request->validate(['code' => ['required', 'digits:6']]);
-        $u = PharmacyUser::find(session('otp_user'));
-        $r = $u ? $this->otp->verify($u, $request->code) : 'invalid';
-        if ($r !== 'ok') {
-            return back()->withInput()->withErrors(['code' => ['invalid' => 'Code incorrect.', 'expired' => 'Code expiré, demandez-en un nouveau.', 'locked' => 'Trop de tentatives, réessayez dans 15 minutes.'][$r]]);
+        $code = $request->validate(['code' => ['required', 'digits:6']])['code'];
+        $otp = $request->session()->get('otp');
+        if (! $otp) {
+            return redirect()->route('login');
         }
-        auth('officine')->login($u, true);
-        $request->session()->regenerate();
-        session()->forget('otp_user');
-        $u->update(['last_login_at' => now(), 'last_device' => 'web']);
-        Activity::log('Connexion (web)');
 
-        return redirect()->intended(route('dashboard'));
+        try {
+            $data = $this->api->post('auth/verify', [$this->field($otp['mode']) => $otp['login'], 'code' => $code, 'device' => 'web'])['data'];
+        } catch (ApiException $e) {
+            if ($e->status >= 500) {
+                throw $e;
+            }
+            $left = $e->body['attempts_left'] ?? null;
+
+            return back()->withErrors(['code' => $e->getMessage().($left ? " Essais restants : {$left}." : '')]);
+        }
+
+        $request->session()->regenerate();
+        $request->session()->forget('otp');
+        $this->api->remember($data['token']);
+        $member = ApiUserProvider::keep($data['member']);
+        auth('officine')->login($member);
+
+        return $member->isValidated() ? redirect()->intended(route('dashboard')) : redirect()->route('signup.status');
+    }
+
+    /** Autre numéro ou autre e-mail. */
+    public function change(Request $request)
+    {
+        $request->session()->forget('otp');
+
+        return redirect()->route('login');
     }
 
     public function logout(Request $request)
     {
-        Activity::log('Déconnexion (web)');
-        auth('officine')->logout();
+        // La sortie reste possible même si l'API ne répond pas.
+        if ($this->api->hasToken()) {
+            rescue(fn () => $this->api->post('auth/logout'), report: false);
+        }
+        auth('officine')->forgetUser();
         $request->session()->invalidate();
+        $request->session()->regenerateToken();
 
         return redirect()->route('login');
+    }
+
+    private function field(string $mode): string
+    {
+        return $mode === 'tel' ? 'phone' : 'email';
     }
 }

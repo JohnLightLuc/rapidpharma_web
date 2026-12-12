@@ -31,4 +31,14 @@ document.querySelectorAll('[data-deadline]').forEach(el => {
 });
 // Réponse à une requête : total recalculé à la saisie
 const resp = document.querySelector('[data-response-form]');
-if (resp) { const upd = () => { let t = 0; resp.querySelectorAll('[data-line]').forEach(l => { if (l.querySelector('[data-avail]').checked) t += (+l.querySelector('[data-price]').value || 0) * (+l.dataset.q); }); resp.querySelector('[data-total]').textContent = t.toLocaleString('fr-FR') + ' F'; }; resp.addEventListener('input', upd); upd(); }
+if (resp) { const upd = () => { let t = 0; resp.querySelectorAll('[data-line]').forEach(l => { const price = l.querySelector('[data-price]'); const on = l.querySelector('[data-avail]').checked; price.disabled = !on; if (on) t += (+price.value || 0) * (+l.querySelector('[data-q]').value || 1); }); resp.querySelector('[data-total]').textContent = t.toLocaleString('fr-FR') + ' F'; }; resp.addEventListener('input', upd); resp.addEventListener('change', upd); upd(); }
+// Inscription : position de la pharmacie, commune seulement à Abidjan
+document.querySelectorAll('[data-locate]').forEach(b => b.addEventListener('click', () => {
+  if (!navigator.geolocation) return;
+  b.disabled = true;
+  navigator.geolocation.getCurrentPosition(p => { b.form.lat.value = p.coords.latitude.toFixed(6); b.form.lng.value = p.coords.longitude.toFixed(6); b.textContent = 'Position enregistrée'; }, () => { b.disabled = false; alert('Position indisponible : saisissez les coordonnées.'); });
+}));
+const ville = document.querySelector('[data-ville]');
+if (ville) { const box = document.querySelector('[data-commune]'); const sync = () => { const on = ville.value === 'Abidjan'; box.style.display = on ? '' : 'none'; box.querySelector('select').required = on; }; ville.addEventListener('change', sync); sync(); }
+// Écran ouvert : actualisation sauf pendant une saisie
+document.querySelectorAll('[data-autorefresh]').forEach(el => setInterval(() => { const a = document.activeElement; if (!(a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName) && a.value)) location.reload(); }, +el.dataset.autorefresh * 1000));

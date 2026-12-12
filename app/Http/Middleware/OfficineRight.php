@@ -2,25 +2,25 @@
 
 namespace App\Http\Middleware;
 
+use App\Api\ApiMember;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
-/** ->middleware('right:reply') : le membre doit disposer du droit (le titulaire les a tous). */
+/**
+ * ->middleware('right:reply') : le membre doit avoir le droit ; « right » seul : dossier validé suffit.
+ * Simple confort d'affichage : l'API applique les mêmes règles à chaque appel.
+ */
 class OfficineRight
 {
-    public function handle(Request $request, Closure $next, string $right): Response
+    public function handle(Request $request, Closure $next, ?string $right = null): Response
     {
-        $u = $request->user('officine');
-        if (! $u || ! $u->active) {
-            auth('officine')->logout();
-
-            return redirect()->route('login');
-        }
-        if ($u->pharmacy->status !== 'active' && ! $request->routeIs('signup.*')) {
+        /** @var ApiMember $member */
+        $member = $request->user('officine');
+        if (! $member->isValidated()) {
             return redirect()->route('signup.status');
         }
-        abort_unless($u->can($right), 403, 'Ce droit ne vous a pas été accordé par le titulaire.');
+        abort_unless($right === null || $member->can($right), 403, 'Le titulaire ne vous a pas donné ce droit.');
 
         return $next($request);
     }
