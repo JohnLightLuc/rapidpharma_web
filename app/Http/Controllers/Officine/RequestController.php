@@ -2,84 +2,58 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
+use App\Api\Counters;
 use App\Http\Controllers\Controller;
-use App\Models\SearchDispatch;
-use App\Services\Activity;
 use Illuminate\Http\Request;
 
+/** Recherches de patients reçues par la pharmacie. L'API garde le délai, l'état et la série de requêtes ignorées. */
 class RequestController extends Controller
 {
+    public const TABS = ['pending' => 'À traiter', 'answered' => 'Répondues', 'ended' => 'Terminées'];
+
+    public function __construct(private ApiClient $api) {}
+
     public function index(Request $request)
     {
-        $tab = $request->get('tab', 'todo'); // todo | answered | all
-        $q = SearchDispatch::with('search')->where('pharmacy_id', auth('officine')->user()->pharmacy_id)->latest();
-        if ($tab === 'todo') {
-            $q->whereIn('state', ['new', 'seen']);
-        } elseif ($tab === 'answered') {
-            $q->where('state', 'answered');
-        }
+        $tab = array_key_exists($request->get('tab'), self::TABS) ? $request->get('tab') : 'pending';
+        $list = $this->api->get('requests', ['tab' => $tab, 'page' => max(1, (int) $request->get('page', 1))]);
 
-        return view('requests.index', ['dispatches' => $q->paginate(20)->withQueryString(), 'tab' => $tab]);
+        return view('requests.index', ['requests' => $list['data'], 'meta' => $list['meta'], 'pending' => $list['pending_count'], 'tab' => $tab]);
     }
 
-    public function show(SearchDispatch $dispatch)
+    public function show(int $dispatch)
     {
-        $this->own($dispatch);
-        if ($dispatch->state === 'new') {
-            $dispatch->update(['state' => 'seen', 'seen_at' => now()]);
-        }
-        $s = $dispatch->search;
-
-        return view('requests.show', [
-            'd' => $dispatch,
-            's' => $s,
-            'coverage' => $s->with_coverage ? \App\Models\Organisme::find($s->organisme_id) : null,
-            'accepted' => $s->with_coverage && auth('officine')->user()->pharmacy->organismes()->whereKey($s->organisme_id)->exists(),
-            'response' => $s->responses()->where('pharmacy_id', $dispatch->pharmacy_id)->first(),
-        ]);
+        return view('requests.show', ['r' => $this->api->get("requests/{$dispatch}")['data']]);
     }
 
-    /** Réponse ligne par ligne : disponible + prix unitaire, ou indisponible, ou équivalent proposé. */
-    public function respond(Request $request, SearchDispatch $dispatch)
+    /** Réponse ligne par ligne. « Rien n'est disponible » envoie une liste vide. */
+    public function respond(Request $request, int $dispatch)
     {
-        $this->own($dispatch);
-        abort_if(in_array($dispatch->state, ['answered', 'expired', 'ignored']), 422, 'Requête déjà traitée ou expirée.');
-        $data = $request->validate([
-            'lines' => ['required', 'array', 'min:1'],
-            'lines.*.n' => ['required', 'string'],
-            'lines.*.q' => ['required', 'integer', 'min:1'],
-            'lines.*.available' => ['required', 'boolean'],
-            'lines.*.unit_price' => ['required_if:lines.*.available,1', 'nullable', 'integer', 'min:0'],
-            'lines.*.equivalent' => ['nullable', 'string', 'max:120'],
-        ]);
-        $avail = collect($data['lines'])->where('available', true);
-        $kind = $avail->isEmpty() ? 'none' : ($avail->count() === count($data['lines']) ? 'all' : 'partial');
-        $dispatch->search->responses()->create([
-            'pharmacy_id' => $dispatch->pharmacy_id, 'kind' => $kind, 'lines' => $data['lines'],
-            'total' => $avail->sum(fn ($l) => $l['unit_price'] * $l['q']),
-            'answer_seconds' => $dispatch->created_at->diffInSeconds(now()),
-        ]);
-        $dispatch->update(['state' => 'answered', 'handled_by' => auth('officine')->id()]);
-        $dispatch->pharmacy->update(['unanswered_streak' => 0]);
-        $dispatch->search->update(['status' => 'answered']);
-        Activity::log('Réponse envoyée', $dispatch->search->ref);
-        // broadcast(new RequestAnswered($dispatch)) → client + mobile officine
+        $lines = $request->boolean('none') ? [] : collect($request->input('lines', []))
+            ->filter(fn ($line) => is_array($line) && trim((string) ($line['n'] ?? '')) !== '')
+            ->map(fn (array $line) => [
+                'n' => trim($line['n']),
+                'q' => max(1, (int) ($line['q'] ?? 1)),
+                'available' => (bool) ($line['available'] ?? false),
+                'unit_price' => ($line['available'] ?? false) && is_numeric($line['unit_price'] ?? null) ? (int) $line['unit_price'] : null,
+                'equivalent' => ($line['available'] ?? false) ? null : (trim((string) ($line['equivalent'] ?? '')) ?: null),
+            ])->values()->all();
+        if (! $request->boolean('none') && ! $lines) {
+            return back()->withInput()->withErrors(['lines' => 'Ajoutez au moins un produit, ou indiquez que rien n\'est disponible.']);
+        }
+
+        $this->api->post("requests/{$dispatch}/answer", ['lines' => $lines]);
+        Counters::forget();
 
         return redirect()->route('requests.index')->with('status', 'Réponse envoyée au patient.');
     }
 
-    public function ignore(SearchDispatch $dispatch)
+    public function ignore(int $dispatch)
     {
-        $this->own($dispatch);
-        $dispatch->update(['state' => 'ignored', 'handled_by' => auth('officine')->id()]);
-        $dispatch->pharmacy->increment('unanswered_streak');
-        Activity::log('Requête ignorée', $dispatch->search->ref);
+        $this->api->post("requests/{$dispatch}/ignore");
+        Counters::forget();
 
-        return redirect()->route('requests.index');
-    }
-
-    private function own(SearchDispatch $d): void
-    {
-        abort_unless($d->pharmacy_id === auth('officine')->user()->pharmacy_id, 404);
+        return redirect()->route('requests.index')->with('status', 'Requête ignorée.');
     }
 }

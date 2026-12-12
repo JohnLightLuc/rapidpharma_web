@@ -1,13 +1,19 @@
 @extends('layouts.app')
 @section('title', 'Mises de côté')
 @section('content')
-<div class="actions">@foreach (['to_confirm' => 'À confirmer', 'to_pickup' => 'À retirer', 'picked' => 'Retirées', 'expired' => 'Expirées'] as $k => $l)<a class="btn {{ $tab === $k ? 'btn-primary' : 'btn-outline' }}" href="?tab={{ $k }}">{{ $l }} <span class="pill pill-mute">{{ $counts[$k] ?? 0 }}</span></a>@endforeach</div>
+@unless ($enabled)<div class="flash err">Les nouvelles réservations sont suspendues par RapidPharma. Les mises de côté en cours continuent.</div>@endunless
+<div class="actions">@foreach (\App\Http\Controllers\Officine\ReservationController::TABS as $k => $l)<a class="btn {{ $tab === $k ? 'btn-primary' : 'btn-outline' }}" href="?tab={{ $k }}">{{ $l }} <span class="pill pill-mute">{{ $counts[$k] ?? 0 }}</span></a>@endforeach</div>
+<form class="card actions" method="POST" action="{{ route('reservations.lookup') }}" style="align-items:end">@csrf
+    <div class="field" style="flex:1;min-width:220px"><label for="pickup">Retrait · code présenté par le patient</label><input class="input" id="pickup" name="code" data-uppercase placeholder="Ex. R4K 7PQ" required style="text-transform:uppercase"></div>
+    <button class="btn btn-primary"><span class="ms">qr_code_scanner</span>Vérifier le code</button>
+</form>
 <div class="card"><table class="table">
-    <thead><tr><th>Code retrait</th><th>Patient</th><th>À encaisser</th><th>Frais de service</th><th>Retrait avant</th><th>Temps restant</th></tr></thead>
+    <thead><tr><th>Code retrait</th><th>Patient</th><th>À encaisser</th><th>Frais de service</th><th>Statut</th><th>{{ in_array($tab, ['to_confirm', 'to_pickup']) ? 'Temps restant' : 'Date' }}</th></tr></thead>
     <tbody>@forelse ($reservations as $r)<tr>
-        <td><a href="{{ route('reservations.show', $r) }}"><b>{{ $r->pickup_code }}</b></a></td><td>{{ $r->client->prenoms }} {{ mb_substr($r->client->nom, 0, 1) }}.</td>
-        <td>{{ number_format($r->total_counter, 0, ',', ' ') }} F</td><td>{{ $r->fee }} F <small>(dont {{ $r->fee_pharmacy }} F pour vous)</small></td>
-        <td>{{ $r->expires_at->format('d/m H:i') }}</td><td data-deadline="{{ $r->expires_at->toIso8601String() }}"></td>
+        <td><a href="{{ route('reservations.show', $r['id']) }}"><b>{{ $r['pickup_code'] }}</b></a></td><td>{{ $r['patient'] }}</td>
+        <td>@money($r['total_counter'])</td><td>@money($r['fee']) <small>(dont @money($r['fee_pharmacy']) pour vous)</small></td>
+        <td>@include('partials.status', ['status' => $r['status']])</td>
+        <td>@if (in_array($r['status'], ['to_confirm', 'to_pickup']))<span data-deadline="{{ $r['expires_at'] }}"></span>@else @jourheure($r['pickup']['at'] ?? $r['refused_at'] ?? $r['expires_at']) @endif</td>
     </tr>@empty<tr><td colspan="6" style="color:var(--rp-muted)">Aucune mise de côté ici.</td></tr>@endforelse</tbody>
-</table>{{ $reservations->links() }}</div>
+</table>@include('partials.pager', ['meta' => $meta])</div>
 @endsection

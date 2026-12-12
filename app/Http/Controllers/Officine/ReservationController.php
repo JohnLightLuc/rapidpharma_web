@@ -2,71 +2,70 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
+use App\Api\Counters;
 use App\Http\Controllers\Controller;
-use App\Models\Reservation;
-use App\Services\Activity;
 use Illuminate\Http\Request;
 
+/** Mises de côté. Délais, frais et états : règles de l'API. */
 class ReservationController extends Controller
 {
+    public const TABS = ['to_confirm' => 'À confirmer', 'to_pickup' => 'À retirer', 'picked' => 'Retirées', 'expired' => 'Expirées ou refusées'];
+
+    public const PAYMENTS = ['especes' => 'Espèces', 'orange_money' => 'Orange Money', 'wave' => 'Wave', 'mtn_momo' => 'MTN MoMo', 'assurance_complement' => 'Assurance + complément'];
+
+    public function __construct(private ApiClient $api) {}
+
     public function index(Request $request)
     {
-        $tab = $request->get('tab', 'to_confirm'); // to_confirm | to_pickup | picked | expired
-        $pid = auth('officine')->user()->pharmacy_id;
-        $counts = Reservation::where('pharmacy_id', $pid)->selectRaw('status, count(*) c')->groupBy('status')->pluck('c', 'status');
+        $tab = array_key_exists($request->get('tab'), self::TABS) ? $request->get('tab') : 'to_confirm';
+        $list = $this->api->get('reservations', ['tab' => $tab, 'page' => max(1, (int) $request->get('page', 1))]);
 
-        return view('reservations.index', [
-            'reservations' => Reservation::with('client', 'search')->where('pharmacy_id', $pid)->where('status', $tab)->orderBy('expires_at')->paginate(20)->withQueryString(),
-            'tab' => $tab, 'counts' => $counts,
-        ]);
+        return view('reservations.index', ['reservations' => $list['data'], 'meta' => $list['meta'], 'counts' => $list['counts'], 'enabled' => $list['enabled'], 'tab' => $tab]);
     }
 
-    public function show(Reservation $reservation)
+    public function show(int $reservation)
     {
-        $this->own($reservation);
-
-        return view('reservations.show', ['r' => $reservation->load('client', 'search')]);
+        return view('reservations.show', ['r' => $this->api->get("reservations/{$reservation}")['data']]);
     }
 
-    public function confirm(Reservation $reservation)
+    public function confirm(int $reservation)
     {
-        $this->own($reservation);
-        $reservation->update(['status' => 'to_pickup']);
-        Activity::log('Mise de côté confirmée', $reservation->pickup_code);
+        $this->api->post("reservations/{$reservation}/confirm");
+        Counters::forget();
 
         return back()->with('status', 'Produits mis de côté. Le patient est prévenu.');
     }
 
-    public function refuse(Request $request, Reservation $reservation)
+    public function refuse(Request $request, int $reservation)
     {
-        $this->own($reservation);
-        $request->validate(['reason' => ['required', 'string', 'max:200']]);
-        $reservation->update(['status' => 'refused']);
-        Activity::log('Mise de côté refusée', $reservation->pickup_code);
+        $reason = $request->validate(['reason' => ['required', 'string', 'max:200']])['reason'];
+        $this->api->post("reservations/{$reservation}/refuse", ['reason' => $reason]);
+        Counters::forget();
 
-        return redirect()->route('reservations.index')->with('status', 'Mise de côté refusée.');
+        return redirect()->route('reservations.index')->with('status', 'Mise de côté refusée. Le patient est prévenu et ses frais lui sont rendus.');
     }
 
-    /** Retrait au comptoir : saisie du code de retrait présenté par le patient. */
+    /** Retrait au comptoir, étape 1 : le code présenté par le patient ouvre sa mise de côté. */
+    public function lookup(Request $request)
+    {
+        $code = $request->validate(['code' => ['required', 'string', 'max:40']])['code'];
+        $reservation = $this->api->post('reservations/lookup', ['code' => $code])['data'];
+
+        return redirect()->route('reservations.show', $reservation['id']);
+    }
+
+    /** Étape 2 : ordonnance vérifiée et produits payés au comptoir. */
     public function pickup(Request $request)
     {
-        $code = strtoupper(preg_replace('/\s+/', '', $request->validate(['pickup_code' => ['required', 'string']])['pickup_code']));
-        $r = Reservation::where('pharmacy_id', auth('officine')->user()->pharmacy_id)
-            ->whereRaw("REPLACE(pickup_code, ' ', '') = ?", [$code])->first();
-        if (! $r) {
-            return back()->withErrors(['pickup_code' => 'Code de retrait inconnu.']);
-        }
-        if ($r->status === 'expired' || $r->expires_at->isPast()) {
-            return back()->withErrors(['pickup_code' => 'Délai de retrait dépassé.']);
-        }
-        $r->update(['status' => 'picked']);
-        Activity::log('Retrait effectué', $r->pickup_code);
+        $data = $request->validate([
+            'code' => ['required', 'string', 'max:40'],
+            'counter_payment' => ['required', 'in:'.implode(',', array_keys(self::PAYMENTS))],
+            'prescription_checked' => ['accepted'],
+        ], ['prescription_checked.accepted' => 'Vérifiez l\'ordonnance originale avant la remise.']);
+        $reservation = $this->api->post('reservations/pickup', ['prescription_checked' => true] + $data)['data'];
+        Counters::forget();
 
-        return redirect()->route('reservations.show', $r)->with('status', 'Retrait validé. Montant à encaisser : '.number_format($r->total_counter, 0, ',', ' ').' F.');
-    }
-
-    private function own(Reservation $r): void
-    {
-        abort_unless($r->pharmacy_id === auth('officine')->user()->pharmacy_id, 404);
+        return redirect()->route('reservations.show', $reservation['id'])->with('status', 'Retrait enregistré.');
     }
 }

@@ -2,59 +2,55 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
 use App\Http\Controllers\Controller;
-use App\Models\SearchCode;
-use App\Services\Activity;
-use App\Services\SearchCodeService;
 use Illuminate\Http\Request;
 
+/** Écran « Remise d'un code » : code en grand, ou envoi dans l'application du patient. */
 class CodeController extends Controller
 {
-    public function __construct(private SearchCodeService $codes) {}
+    public function __construct(private ApiClient $api) {}
 
-    /** Écran « Remise d'un code » : code en grand + envoi par notification. */
-    public function create()
+    /** Le dernier code du comptoir encore libre reste affiché ; sinon un nouveau code est créé. */
+    public function create(Request $request)
     {
-        $p = auth('officine')->user()->pharmacy;
-        $current = SearchCode::where('pharmacy_id', $p->id)->where('channel', 'comptoir')->whereNull('used_at')->where('expires_at', '>', now())->latest('issued_at')->first()
-            ?? $this->codes->generate($p);
-
-        return view('codes.create', [
-            'code' => $current,
-            'history' => SearchCode::with('pharmacy')->where('pharmacy_id', $p->id)->latest('issued_at')->limit(15)->get(),
-            'found' => session('found'),
-        ]);
-    }
-
-    /** « Nouveau code » : le code affiché est considéré comme remis, un nouveau est généré. */
-    public function store()
-    {
-        $c = $this->codes->generate(auth('officine')->user()->pharmacy);
-        Activity::log('Code remis au comptoir', $c->code);
-
-        return redirect()->route('codes.create')->with('status', 'Code '.$c->code.' prêt à remettre.');
-    }
-
-    /** Étape 1 de l'envoi par notification : recherche du client par téléphone ou ID RapidPharma. */
-    public function lookup(Request $request)
-    {
-        $q = $request->validate(['client' => ['required', 'string', 'max:30']])['client'];
-        $c = $this->codes->findClient($q);
-        if (! $c) {
-            return back()->withInput()->withErrors(['client' => 'Aucun compte RapidPharma ne correspond à ce numéro ou cet ID.']);
+        $list = $this->api->get('codes', ['page' => max(1, (int) $request->get('page', 1))]);
+        $current = collect($list['data'])->first(fn ($code) => $code['channel'] === 'comptoir' && $code['state'] === 'unused');
+        if (! $current && $list['meta']['current_page'] === 1) {
+            $current = $this->api->post('codes')['data'];
+            array_unshift($list['data'], $current);
         }
 
-        return back()->withInput()->with('found', ['id' => $c->id, 'name' => $c->prenoms.' '.mb_substr($c->nom, 0, 1).'.', 'public_id' => $c->public_id, 'phone' => '•• •• '.substr($c->phone, -2)]);
+        return view('codes.create', ['code' => $current, 'history' => $list['data'], 'meta' => $list['meta'], 'found' => session('found')]);
     }
 
-    /** Étape 2 : confirmation et envoi du code dans l'application du client. */
+    /** « Code remis · nouveau code ». */
+    public function store()
+    {
+        $code = $this->api->post('codes')['data'];
+
+        return redirect()->route('codes.create')->with('status', 'Code '.$code['code'].' prêt à remettre.');
+    }
+
+    /** Étape 1 de l'envoi : le patient, par son numéro ou son identifiant RapidPharma. */
+    public function lookup(Request $request)
+    {
+        $client = $this->client($request);
+        $found = $this->api->post('codes/lookup', ['client' => $client])['data'];
+
+        return back()->withInput()->with('found', $found);
+    }
+
+    /** Étape 2 : le code part dans l'application du patient. */
     public function notify(Request $request)
     {
-        $client = \App\Models\Client::findOrFail($request->validate(['client_id' => ['required', 'exists:clients,id']])['client_id']);
-        $code = $this->codes->generate(auth('officine')->user()->pharmacy, 'notification', $client);
-        $this->codes->notify($code, $client);
-        Activity::log('Code envoyé par notification', $code->code.' → '.$client->public_id);
+        $code = $this->api->post('codes/send', ['client' => $this->client($request)])['data'];
 
-        return redirect()->route('codes.create')->with('status', 'Code '.$code->code.' envoyé à '.$client->public_id.'.');
+        return redirect()->route('codes.create')->with('status', 'Code '.$code['code'].' envoyé dans l\'application du patient.');
+    }
+
+    private function client(Request $request): string
+    {
+        return trim($request->validate(['client' => ['required', 'string', 'max:30']])['client']);
     }
 }
