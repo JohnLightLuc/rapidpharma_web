@@ -25,10 +25,9 @@ RUN mkdir -p storage/app/private storage/app/public storage/logs storage/framewo
 
 # Valeurs par défaut, remplaçables dans Coolify. Les logs s'affichent dans Coolify.
 ENV APP_ENV=production APP_DEBUG=false APP_LOCALE=fr APP_TIMEZONE=Africa/Abidjan LOG_CHANNEL=stderr LOG_LEVEL=info
-ENV SESSION_DRIVER=file CACHE_STORE=file BROADCAST_CONNECTION=log
+ENV SESSION_DRIVER=file CACHE_STORE=file
 
-# Base propre à cette application, dans le volume. Ne jamais indiquer ici la base de l'API.
-ENV DB_CONNECTION=sqlite DB_DATABASE=/app/storage/app/database.sqlite
+# Aucune base de données : sessions et cache dans des fichiers, toutes les données viennent de l'API (API_URL).
 
 EXPOSE 80
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 CMD curl -fsS http://127.0.0.1/up || exit 1
