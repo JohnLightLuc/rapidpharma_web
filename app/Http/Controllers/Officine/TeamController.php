@@ -2,61 +2,53 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
 use App\Http\Controllers\Controller;
-use App\Models\PharmacyUser;
-use App\Services\Activity;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 
+/** Équipe : chaque membre se connecte avec son numéro, sur le web et le mobile. Seul le titulaire la modifie. */
 class TeamController extends Controller
 {
+    public function __construct(private ApiClient $api) {}
+
     public function index()
     {
-        return view('team.index', ['members' => PharmacyUser::where('pharmacy_id', auth('officine')->user()->pharmacy_id)->orderByDesc('role')->orderBy('name')->get(), 'rights' => config('rights')]);
+        $team = $this->api->get('team');
+
+        return view('team.index', ['members' => $team['data'], 'rights' => $team['rights']]);
     }
 
     public function store(Request $request)
     {
-        $d = $this->data($request);
-        $m = PharmacyUser::create($d + ['pharmacy_id' => auth('officine')->user()->pharmacy_id, 'role' => 'assistant', 'active' => true]);
-        Activity::log('Membre ajouté', $m->name);
+        $member = $this->api->post('team', $this->data($request))['data'];
 
-        return back()->with('status', $m->name.' peut se connecter sur le web et l\'application mobile avec son numéro.');
+        return back()->with('status', $member['name'].' peut se connecter sur le web et l\'application mobile avec son numéro.');
     }
 
-    public function update(Request $request, PharmacyUser $member)
+    public function update(Request $request, int $member)
     {
-        $this->own($member);
-        abort_if($member->isTitulaire(), 422, 'Les droits du titulaire ne sont pas modifiables.');
-        $member->update($this->data($request, $member) + ['active' => $request->boolean('active', true)]);
-        Activity::log('Droits modifiés', $member->name);
+        $this->api->patch("team/{$member}", $this->data($request) + ['active' => $request->boolean('active')]);
 
-        return back()->with('status', 'Droits mis à jour sur le web et le mobile.');
+        return back()->with('status', 'Membre mis à jour. Les changements s\'appliquent tout de suite, sur le web et le mobile.');
     }
 
-    public function destroy(PharmacyUser $member)
+    public function destroy(int $member)
     {
-        $this->own($member);
-        abort_if($member->isTitulaire() || $member->is(auth('officine')->user()), 422);
-        $member->delete();
-        Activity::log('Membre retiré', $member->name);
+        $this->api->delete("team/{$member}");
 
-        return back();
+        return back()->with('status', 'Membre retiré de l\'équipe.');
     }
 
-    private function data(Request $r, ?PharmacyUser $m = null): array
+    private function data(Request $request): array
     {
-        return $r->validate([
-            'name' => 'required|string|max:120',
-            'phone' => ['required', 'string', Rule::unique('pharmacy_users', 'phone')->ignore($m)],
-            'email' => 'nullable|email',
-            'rights' => 'array',
-            'rights.*' => [Rule::in(array_keys(config('rights')))],
-        ]) + ['rights' => []];
-    }
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'phone' => ['required', 'string', 'max:20'],
+            'email' => ['nullable', 'email', 'max:190'],
+            'rights' => ['array'],
+            'rights.*' => ['string'],
+        ]);
 
-    private function own(PharmacyUser $m): void
-    {
-        abort_unless($m->pharmacy_id === auth('officine')->user()->pharmacy_id, 404);
+        return ['phone' => preg_replace('/\D/', '', $data['phone']), 'email' => $data['email'] ?? null, 'rights' => array_values($data['rights'] ?? [])] + $data;
     }
 }

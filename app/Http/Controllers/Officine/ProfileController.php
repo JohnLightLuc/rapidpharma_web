@@ -2,59 +2,101 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
 use App\Http\Controllers\Controller;
-use App\Models\GardePlanning;
-use App\Models\Organisme;
-use App\Services\Activity;
-use App\Services\OrganismeService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 
+/** Onglets : Prises en charge · Horaires et services · Contacts et carte · Calendrier de garde. */
 class ProfileController extends Controller
 {
-    /** Onglets : Prises en charge · Horaires & services · Contacts & carte · Calendrier de garde. */
+    public const TABS = ['agr' => 'Prises en charge', 'infos' => 'Horaires et services', 'contact' => 'Contacts et carte', 'garde' => 'Calendrier de garde'];
+
+    public const DAYS = ['lun' => 'Lundi', 'mar' => 'Mardi', 'mer' => 'Mercredi', 'jeu' => 'Jeudi', 'ven' => 'Vendredi', 'sam' => 'Samedi', 'dim' => 'Dimanche'];
+
+    public function __construct(private ApiClient $api) {}
+
     public function edit(Request $request)
     {
-        $p = auth('officine')->user()->pharmacy->load('organismes');
+        $tab = array_key_exists($request->get('tab'), self::TABS) ? $request->get('tab') : 'agr';
+        $readonly = ! $request->user('officine')->can('agr');
+        $month = preg_match('/\A\d{4}-(0[1-9]|1[0-2])\z/', (string) $request->get('month')) ? $request->get('month') : now()->format('Y-m');
 
         return view('profile.edit', [
-            'p' => $p,
-            'tab' => $request->get('tab', 'agr'),
-            'catalog' => Organisme::where('status', '!=', 'merged')->where('status', '!=', 'rejected')->orderBy('name')->get(),
-            'garde' => GardePlanning::where('status', 'published')->where('month', '>=', now()->format('Y-m'))->orderBy('month')->get(),
-            'readonly' => ! auth('officine')->user()->can('agr'),
+            'p' => $this->api->get('profile')['data'],
+            'tab' => $tab,
+            'readonly' => $readonly,
+            'catalog' => $tab === 'agr' && ! $readonly ? $this->catalog() : [],
+            'garde' => $tab === 'garde' ? $this->api->get('garde', ['month' => $month])['data'] : null,
         ]);
     }
 
     public function update(Request $request)
     {
-        $d = $request->validate([
-            'hours' => 'nullable|array', 'services' => 'nullable|array',
-            'phone' => 'nullable|string', 'email' => 'nullable|email', 'address' => 'nullable|string|max:200',
-            'lat' => 'nullable|numeric', 'lng' => 'nullable|numeric',
+        $data = $request->input('section') === 'infos' ? $this->hours($request) : $this->contacts($request);
+        $this->api->patch('profile', $data);
+
+        return back()->with('status', 'Profil mis à jour. Les patients voient déjà les changements.');
+    }
+
+    /** Organisme de la liste commune, sinon déclaré : il la rejoint aussitôt. */
+    public function addOrganisme(Request $request)
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'min:2', 'max:120'],
+            'type' => ['nullable', 'in:assurance,mutuelle,gestionnaire,bon'],
         ]);
-        auth('officine')->user()->pharmacy->update(array_filter($d, fn ($v) => $v !== null));
-        Activity::log('Profil modifié');
+        $name = Str::squish($data['name']);
+        $known = collect($this->catalog())->first(fn ($o) => Str::lower($o['name']) === Str::lower($name) || ($o['sigle'] && Str::lower($o['sigle']) === Str::lower($name)));
 
-        return back()->with('status', 'Profil mis à jour (visible des patients).');
+        $known
+            ? $this->api->put("profile/organismes/{$known['id']}")
+            : $this->api->post('profile/organismes', ['name' => $name, 'type' => $data['type'] ?? 'assurance']);
+
+        return back()->with('status', ($known['name'] ?? Str::upper($name)).' ajouté à vos prises en charge.');
     }
 
-    /** Ajoute une prise en charge ; si elle n'existe pas, elle rejoint le référentiel commun, en MAJUSCULES. */
-    public function addOrganisme(Request $request, OrganismeService $svc)
+    public function removeOrganisme(int $organisme)
     {
-        $d = $request->validate(['name' => 'required|string|min:2|max:120', 'type' => 'nullable|in:assurance,mutuelle,gestionnaire,bon']);
-        $u = auth('officine')->user();
-        $o = $svc->findOrDeclare($d['name'], $d['type'] ?? 'assurance', 'pharmacy', $u->pharmacy_id);
-        $u->pharmacy->organismes()->syncWithoutDetaching([$o->id]);
-        Activity::log('Prise en charge ajoutée', $o->name);
+        $this->api->delete("profile/organismes/{$organisme}");
 
-        return back()->with('status', $o->wasRecentlyCreated ? $o->name.' ajouté au référentiel et à votre liste.' : $o->name.' ajouté à votre liste.');
+        return back()->with('status', 'Prise en charge retirée.');
     }
 
-    public function removeOrganisme(Organisme $organisme)
+    public function confirmOrganismes()
     {
-        auth('officine')->user()->pharmacy->organismes()->detach($organisme->id);
-        Activity::log('Prise en charge retirée', $organisme->name);
+        $this->api->post('profile/organismes/confirm');
 
-        return back();
+        return back()->with('status', 'Prises en charge confirmées pour ce trimestre.');
+    }
+
+    /** La semaine entière est envoyée ; un jour coché « fermé » vaut null. */
+    private function hours(Request $request): array
+    {
+        $hours = [];
+        foreach (array_keys(self::DAYS) as $day) {
+            $row = $request->input("hours.{$day}", []);
+            $hours[$day] = ($row['closed'] ?? false) ? null : ['open' => $row['open'] ?? '', 'close' => $row['close'] ?? ''];
+        }
+
+        return ['hours' => $hours, 'services' => array_values((array) $request->input('services', []))];
+    }
+
+    private function contacts(Request $request): array
+    {
+        $data = $request->only('phone', 'mobile', 'email', 'address', 'landmark', 'lat', 'lng');
+        foreach (['mobile', 'address', 'landmark'] as $optional) {
+            $data[$optional] = ($data[$optional] ?? '') === '' ? null : $data[$optional];
+        }
+        if (($data['lat'] ?? '') === '' && ($data['lng'] ?? '') === '') {
+            unset($data['lat'], $data['lng']);
+        }
+
+        return $data;
+    }
+
+    private function catalog(): array
+    {
+        return $this->api->get('/organismes')['data'];
     }
 }

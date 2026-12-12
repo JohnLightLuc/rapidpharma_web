@@ -2,25 +2,21 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
 use App\Http\Controllers\Controller;
-use App\Models\PharmacyActivity;
-use App\Models\SearchResponse;
 use Illuminate\Http\Request;
 
+/** Activité de la pharmacie sur la période choisie, comparée à la période précédente. */
 class ActivityController extends Controller
 {
+    public const PERIODS = ['day' => 'Aujourd\'hui', 'week' => '7 jours', 'month' => '30 jours'];
+
+    public function __construct(private ApiClient $api) {}
+
     public function index(Request $request)
     {
-        $pid = auth('officine')->user()->pharmacy_id;
-        $from = now()->subDays((int) $request->get('days', 7));
+        $period = array_key_exists($request->get('period'), self::PERIODS) ? $request->get('period') : 'week';
 
-        return view('activity.index', [
-            'stats' => [
-                'responses' => SearchResponse::where('pharmacy_id', $pid)->where('created_at', '>=', $from)->count(),
-                'avg' => (int) SearchResponse::where('pharmacy_id', $pid)->where('created_at', '>=', $from)->avg('answer_seconds'),
-                'fees' => \App\Models\Reservation::where('pharmacy_id', $pid)->where('paid_at', '>=', $from)->sum('fee_pharmacy'),
-            ],
-            'logs' => PharmacyActivity::with('user')->where('pharmacy_id', $pid)->latest('created_at')->paginate(40)->withQueryString(),
-        ]);
+        return view('activity.index', ['a' => $this->api->get('activity', ['period' => $period])['data'], 'period' => $period]);
     }
 }

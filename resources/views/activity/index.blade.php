@@ -1,12 +1,34 @@
 @extends('layouts.app')
 @section('title', 'Activité')
 @section('content')
-<div class="actions">@foreach ([7 => '7 jours', 30 => '30 jours', 90 => '3 mois'] as $d => $l)<a class="btn {{ request('days', 7) == $d ? 'btn-primary' : 'btn-outline' }}" href="?days={{ $d }}">{{ $l }}</a>@endforeach</div>
-<div class="grid-kpi">
-    <div class="kpi"><span class="l">Réponses envoyées</span><span class="v">{{ $stats['responses'] }}</span></div>
-    <div class="kpi"><span class="l">Délai moyen de réponse</span><span class="v">{{ gmdate('i:s', $stats['avg']) }}</span></div>
-    <div class="kpi"><span class="l">Frais de réservation reversés (30 %)</span><span class="v">{{ number_format($stats['fees'], 0, ',', ' ') }} F</span></div>
+@php($f = $a['figures'])
+@php($tiles = [
+    ['codes', 'Codes remis', 'pin', $f['codes']],
+    ['requests', 'Requêtes reçues', 'inbox', $f['requests']],
+    ['response_rate', 'Taux de réponse', 'percent', $f['response_rate'] === null ? '—' : $f['response_rate'].' %'],
+    ['answer_seconds', 'Délai moyen de réponse', 'timer', \App\Api\ApiServiceProvider::duration($f['answer_seconds'])],
+    ['responses_all', 'Réponses « tout disponible »', 'task_alt', $f['responses_all'].' / '.$f['responses']],
+    ['reservations', 'Patients orientés vers vous', 'directions_walk', $f['reservations']],
+    ['pickups', 'Mises de côté retirées', 'inventory_2', $f['pickups']],
+    ['fees', 'Part des frais de réservation', 'payments', \App\Api\ApiServiceProvider::money($f['fees'])],
+])
+<div class="actions">@foreach (\App\Http\Controllers\Officine\ActivityController::PERIODS as $k => $l)<a class="btn {{ $period === $k ? 'btn-primary' : 'btn-outline' }}" href="?period={{ $k }}">{{ $l }}</a>@endforeach</div>
+<div class="grid-kpi">@foreach ($tiles as [$key, $label, $icon, $value])
+    @php($change = $a['changes'][$key] ?? null)
+    <div class="kpi"><span class="l"><span class="ms">{{ $icon }}</span>{{ $label }}</span><span class="v">{{ $value }}</span>
+        @if ($change !== null)<small style="color:{{ ($key === 'answer_seconds' ? -$change : $change) >= 0 ? 'var(--rp-green-700)' : '#A8322A' }}">{{ $change > 0 ? '+' : '' }}{{ $change }} % par rapport à la période précédente</small>@endif
+    </div>
+@endforeach</div>
+@php($max = max(1, ...array_column($a['chart'], 'value')))
+<div class="card"><b>Requêtes reçues</b>
+    <div style="display:flex;align-items:flex-end;gap:4px;height:180px;margin-top:14px" role="img" aria-label="Requêtes reçues sur la période">
+        @foreach ($a['chart'] as $point)
+            <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end" title="{{ $point['label'] }} : {{ $point['value'] }}">
+                <small>{{ $point['value'] ?: '' }}</small>
+                <div style="width:100%;max-width:36px;height:{{ round($point['value'] / $max * 140) }}px;min-height:2px;background:var(--rp-green-700);border-radius:6px 6px 0 0"></div>
+                <small style="color:var(--rp-muted);font-size:10.5px;white-space:nowrap">{{ $point['label'] }}</small>
+            </div>
+        @endforeach
+    </div>
 </div>
-<div class="card"><b>Journal de l'équipe</b><table class="table"><thead><tr><th>Date</th><th>Membre</th><th>Action</th><th>Détail</th><th>Appareil</th></tr></thead>
-<tbody>@foreach ($logs as $l)<tr><td>{{ $l->created_at->format('d/m H:i') }}</td><td>{{ $l->user->name ?? '—' }}</td><td>{{ $l->action }}</td><td>{{ $l->target }}</td><td><span class="ms" style="font-size:18px" title="{{ $l->device }}">{{ $l->device === 'mobile' ? 'smartphone' : 'computer' }}</span></td></tr>@endforeach</tbody></table>{{ $logs->links() }}</div>
 @endsection

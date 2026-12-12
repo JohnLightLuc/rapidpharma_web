@@ -2,38 +2,64 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
+use App\Api\Counters;
 use App\Http\Controllers\Controller;
-use App\Models\Conversation;
 use Illuminate\Http\Request;
 
+/** Discussions avec les patients abonnés. La pharmacie ne voit que le numéro masqué du patient. */
 class ConversationController extends Controller
 {
-    public function index()
+    public function __construct(private ApiClient $api) {}
+
+    public function index(Request $request)
     {
-        return view('conversations.index', ['conversations' => $this->mine()->with('client')->latest('last_message_at')->get(), 'current' => null]);
+        return $this->screen($request, null);
     }
 
-    public function show(Conversation $conversation)
+    /** Ouvrir la discussion marque ses messages comme lus. */
+    public function show(Request $request, int $conversation)
     {
-        abort_unless($conversation->pharmacy_id === auth('officine')->user()->pharmacy_id, 404);
-        $conversation->messages()->where('from', 'client')->whereNull('read_at')->update(['read_at' => now()]);
-        $conversation->update(['unread_pharmacy' => 0]);
+        $current = $this->api->get("conversations/{$conversation}")['data'];
+        Counters::forget();
 
-        return view('conversations.index', ['conversations' => $this->mine()->with('client')->latest('last_message_at')->get(), 'current' => $conversation->load('messages.author', 'client', 'reservation')]);
+        return $this->screen($request, $current);
     }
 
-    public function send(Request $request, Conversation $conversation)
+    public function send(Request $request, int $conversation)
     {
-        abort_unless($conversation->pharmacy_id === auth('officine')->user()->pharmacy_id, 404);
-        $body = $request->validate(['body' => ['required', 'string', 'max:2000']])['body'];
-        $conversation->messages()->create(['from' => 'pharmacy', 'pharmacy_user_id' => auth('officine')->id(), 'body' => $body]);
-        $conversation->update(['last_message_at' => now()]);
+        $data = $request->validate([
+            'body' => ['nullable', 'required_without:photo', 'string', 'max:2000'],
+            'photo' => ['nullable', 'file', 'max:5120'],
+            'kind' => ['nullable', 'in:photo,ordonnance'],
+        ], ['body.required_without' => 'Écrivez un message ou joignez une photo.']);
 
-        return back();
+        $request->hasFile('photo')
+            ? $this->api->upload("conversations/{$conversation}/messages", ['photo' => $request->file('photo')], ['body' => $data['body'] ?? null, 'kind' => $data['kind'] ?? 'photo'])
+            : $this->api->post("conversations/{$conversation}/messages", ['body' => $data['body']]);
+
+        return redirect()->route('conversations.show', $conversation);
     }
 
-    private function mine()
+    public function close(int $conversation)
     {
-        return Conversation::where('pharmacy_id', auth('officine')->user()->pharmacy_id);
+        $this->api->post("conversations/{$conversation}/close");
+
+        return redirect()->route('conversations.show', $conversation)->with('status', 'Discussion clôturée. Les ordonnances échangées sont supprimées.');
+    }
+
+    public function reopen(int $conversation)
+    {
+        $this->api->post("conversations/{$conversation}/reopen");
+
+        return redirect()->route('conversations.show', $conversation)->with('status', 'Discussion rouverte.');
+    }
+
+    private function screen(Request $request, ?array $current)
+    {
+        $status = $current['status'] ?? ($request->get('status') === 'closed' ? 'closed' : 'open');
+        $list = $this->api->get('conversations', ['status' => $status, 'page' => max(1, (int) $request->get('page', 1))]);
+
+        return view('conversations.index', ['conversations' => $list['data'], 'meta' => $list['meta'], 'unread' => $list['unread_count'], 'status' => $status, 'current' => $current]);
     }
 }

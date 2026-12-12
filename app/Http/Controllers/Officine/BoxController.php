@@ -2,34 +2,36 @@
 
 namespace App\Http\Controllers\Officine;
 
+use App\Api\ApiClient;
 use App\Http\Controllers\Controller;
-use App\Models\BoxCollection;
-use App\Services\Activity;
+use Illuminate\Http\Request;
 
+/** Box de collecte des médicaments périmés : niveau, QR code, dépôts et collectes. */
 class BoxController extends Controller
 {
-    /** Box de la pharmacie : statut, niveau de remplissage, code, QR code, photo, description, dépôts. */
-    public function show()
+    public function __construct(private ApiClient $api) {}
+
+    public function show(Request $request)
     {
-        $box = auth('officine')->user()->pharmacy->box;
+        $box = $this->api->get('box')['data'];
+        if (! $box) {
+            return view('box.show', ['box' => null]);
+        }
+        $deposits = $this->api->get('box/deposits', ['page' => max(1, (int) $request->get('page', 1))]);
 
         return view('box.show', [
             'box' => $box,
-            'deposits' => $box?->deposits()->with('client', 'items')->latest('scanned_at')->paginate(15),
-            'collections' => $box?->collections()->latest('collected_at')->limit(10)->get(),
+            'deposits' => $deposits['data'],
+            'meta' => $deposits['meta'],
+            'collections' => $this->api->get('box/collections')['data'],
         ]);
     }
 
-    /** « Collecter » : la box a été vidée, le niveau de remplissage est actualisé à 0 %. */
+    /** « Collecter » : la box a été vidée, son niveau revient à 0. */
     public function collect()
     {
-        $u = auth('officine')->user();
-        $box = $u->pharmacy->box;
-        abort_unless($box, 404);
-        BoxCollection::create(['collection_box_id' => $box->id, 'items' => $box->fill, 'collected_by_type' => 'pharmacy', 'collected_by_id' => $u->id, 'collected_at' => now()]);
-        $box->update(['fill' => 0, 'last_collected_at' => now()]);
-        Activity::log('Box collectée', $box->code);
+        $this->api->post('box/collect');
 
-        return back()->with('status', 'Collecte enregistrée : niveau de remplissage remis à 0 %.');
+        return back()->with('status', 'Collecte enregistrée : le niveau de la box est remis à 0 %.');
     }
 }
