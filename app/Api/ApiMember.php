@@ -13,6 +13,12 @@ class ApiMember extends GenericUser
         return $right === 'titulaire' ? $this->isTitulaire() : in_array($right, $this->attributes['rights'], true);
     }
 
+    /** « Titulaire », sinon l'intitulé de poste (« Préparateur en pharmacie »), sinon « Assistant ». */
+    public function roleLabel(): string
+    {
+        return Ui::role($this->attributes + ['job_title' => null]);
+    }
+
     public function isTitulaire(): bool
     {
         return $this->attributes['role'] === 'titulaire';

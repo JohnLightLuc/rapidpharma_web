@@ -10,7 +10,7 @@ use Illuminate\Http\Request;
 /** Mises de côté. Délais, frais et états : règles de l'API. */
 class ReservationController extends Controller
 {
-    public const TABS = ['to_confirm' => 'À confirmer', 'to_pickup' => 'À retirer', 'picked' => 'Retirées', 'expired' => 'Expirées ou refusées'];
+    public const TABS = ['to_confirm' => 'À confirmer', 'to_pickup' => 'À retirer', 'picked' => 'Retirées', 'expired' => 'Expirées'];
 
     public const PAYMENTS = ['especes' => 'Espèces', 'orange_money' => 'Orange Money', 'wave' => 'Wave', 'mtn_momo' => 'MTN MoMo', 'assurance_complement' => 'Assurance + complément'];
 
@@ -20,13 +20,25 @@ class ReservationController extends Controller
     {
         $tab = array_key_exists($request->get('tab'), self::TABS) ? $request->get('tab') : 'to_confirm';
         $list = $this->api->get('reservations', ['tab' => $tab, 'page' => max(1, (int) $request->get('page', 1))]);
+        $id = (int) $request->get('id') ?: ($list['data'][0]['id'] ?? null);
 
-        return view('reservations.index', ['reservations' => $list['data'], 'meta' => $list['meta'], 'counts' => $list['counts'], 'enabled' => $list['enabled'], 'tab' => $tab]);
+        return view('reservations.index', [
+            'reservations' => $list['data'], 'meta' => $list['meta'], 'counts' => $list['counts'], 'enabled' => $list['enabled'], 'tab' => $tab,
+            'r' => $id ? $this->api->get("reservations/{$id}")['data'] : null,
+        ]);
     }
 
+    /** Lien direct : la mise de côté s'ouvre dans l'onglet de son état. */
     public function show(int $reservation)
     {
-        return view('reservations.show', ['r' => $this->api->get("reservations/{$reservation}")['data']]);
+        $r = $this->api->get("reservations/{$reservation}")['data'];
+
+        return redirect()->route('reservations.index', ['tab' => self::tabOf($r['status']), 'id' => $reservation]);
+    }
+
+    public static function tabOf(string $status): string
+    {
+        return array_key_exists($status, self::TABS) ? $status : 'expired';
     }
 
     public function confirm(int $reservation)
@@ -34,7 +46,7 @@ class ReservationController extends Controller
         $this->api->post("reservations/{$reservation}/confirm");
         Counters::forget();
 
-        return back()->with('status', 'Produits mis de côté. Le patient est prévenu.');
+        return redirect()->route('reservations.index', ['tab' => 'to_pickup', 'id' => $reservation])->with('status', 'Produits mis de côté. Le patient est prévenu.');
     }
 
     public function refuse(Request $request, int $reservation)
@@ -66,6 +78,6 @@ class ReservationController extends Controller
         $reservation = $this->api->post('reservations/pickup', ['prescription_checked' => true] + $data)['data'];
         Counters::forget();
 
-        return redirect()->route('reservations.show', $reservation['id'])->with('status', 'Retrait enregistré.');
+        return redirect()->route('reservations.index', ['tab' => 'picked', 'id' => $reservation['id']])->with('status', 'Retrait enregistré.');
     }
 }

@@ -12,9 +12,15 @@ class ConversationController extends Controller
 {
     public function __construct(private ApiClient $api) {}
 
+    /** Sur ordinateur, la première discussion s'ouvre à côté de la liste. */
     public function index(Request $request)
     {
-        return $this->screen($request, null);
+        $status = $request->get('status') === 'closed' ? 'closed' : 'open';
+        $first = $this->api->get('conversations', ['status' => $status])['data'][0]['id'] ?? null;
+
+        return $first && ! $request->boolean('list')
+            ? redirect()->route('conversations.show', $first)
+            : $this->screen($request, null);
     }
 
     /** Ouvrir la discussion marque ses messages comme lus. */
