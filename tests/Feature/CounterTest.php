@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class CounterTest extends TestCase
@@ -16,19 +17,24 @@ class CounterTest extends TestCase
     {
         $this->api['GET requests'] = [200, $this->list([$this->request()], ['pending_count' => 1])];
 
-        $this->get(route('requests.index'))->assertOk()->assertSee('Domicile · Yopougon')->assertSee('1.2 km')->assertSee('Nouveau');
+        $this->api['GET requests/41'] = [200, ['data' => $this->request()]];
+
+        $this->get(route('requests.index'))->assertOk()->assertSee('Domicile · Yopougon')->assertSee('1,2 km')->assertSee('Amoxicilline 500 mg');
+        $this->assertCalled('GET requests/41');
     }
 
     public function test_reponse_a_une_liste_de_produits(): void
     {
+        $this->api['GET requests'] = [200, $this->list([$this->request()], ['pending_count' => 1])];
         $this->api['GET requests/41'] = [200, ['data' => $this->request()]];
         $this->api['POST requests/41/answer'] = [200, ['data' => $this->request(['state' => 'answered'])]];
 
-        $this->get(route('requests.show', 41))->assertOk()->assertSee('Amoxicilline 500 mg')->assertSee('Envoyer la réponse');
+        $this->get(route('requests.show', 41))->assertRedirect(route('requests.index', ['tab' => 'pending', 'id' => 41]));
+        $this->get(route('requests.index', ['id' => 41]))->assertOk()->assertSee('Amoxicilline 500 mg')->assertSee('data-send', false);
         $this->post(route('requests.respond', 41), ['lines' => [
             ['n' => 'Amoxicilline 500 mg', 'q' => '1', 'available' => '1', 'unit_price' => '3200'],
             ['n' => 'Paracétamol 1 g', 'q' => '2', 'equivalent' => 'Efferalgan 1 g'],
-        ]])->assertRedirect(route('requests.index'));
+        ]])->assertRedirect(route('requests.index', ['tab' => 'answered', 'id' => 41]));
 
         $this->assertCalled('POST requests/41/answer', ['lines' => [
             ['n' => 'Amoxicilline 500 mg', 'q' => 1, 'available' => true, 'unit_price' => 3200, 'equivalent' => null],
@@ -38,10 +44,12 @@ class CounterTest extends TestCase
 
     public function test_reponse_a_une_ordonnance_les_lignes_vides_sont_ignorees(): void
     {
-        $this->api['GET requests/41'] = [200, ['data' => $this->request(['mode' => 'ordonnance', 'products' => [], 'photo_url' => 'https://cdn.test/ordo.jpg'])]];
+        $ordo = $this->request(['mode' => 'ordonnance', 'products' => [], 'photo_url' => 'https://cdn.test/ordo.jpg']);
+        $this->api['GET requests'] = [200, $this->list([$ordo], ['pending_count' => 1])];
+        $this->api['GET requests/41'] = [200, ['data' => $ordo]];
         $this->api['POST requests/41/answer'] = [200, ['data' => $this->request()]];
 
-        $this->get(route('requests.show', 41))->assertOk()->assertSee('https://cdn.test/ordo.jpg')->assertSee('Produit 8');
+        $this->get(route('requests.index'))->assertOk()->assertSee('https://cdn.test/ordo.jpg')->assertSee('line-template', false);
         $this->post(route('requests.respond', 41), ['lines' => [['n' => ' Coartem 80/480 ', 'q' => '1', 'available' => '1', 'unit_price' => '4500'], ['n' => '', 'q' => '1', 'available' => '1']]]);
 
         $this->assertCalled('POST requests/41/answer', ['lines' => [['n' => 'Coartem 80/480', 'q' => 1, 'available' => true, 'unit_price' => 4500, 'equivalent' => null]]]);
@@ -51,7 +59,7 @@ class CounterTest extends TestCase
     {
         $this->api['POST requests/41/answer'] = [200, ['data' => $this->request()]];
 
-        $this->post(route('requests.respond', 41), ['none' => '1'])->assertRedirect(route('requests.index'));
+        $this->post(route('requests.respond', 41), ['none' => '1'])->assertRedirect(route('requests.index', ['tab' => 'answered', 'id' => 41]));
 
         $this->assertCalled('POST requests/41/answer', ['lines' => []]);
     }
@@ -66,54 +74,63 @@ class CounterTest extends TestCase
 
     public function test_requete_repondue(): void
     {
+        $this->api['GET requests'] = [200, $this->list([], ['pending_count' => 0])];
         $this->api['GET requests/41'] = [200, ['data' => $this->request(['state' => 'answered', 'handled_by' => 'Yao Serge', 'reservation' => ['id' => 9, 'status' => 'to_confirm', 'pickup_code' => 'R4K7PQ'],
             'response' => ['kind' => 'partial', 'lines' => [['n' => 'Amoxicilline 500 mg', 'q' => 1, 'available' => true, 'unit_price' => 3200, 'equivalent' => null]], 'total' => 3200, 'answer_seconds' => 80, 'answered_at' => now()->toIso8601String()]])]];
 
-        $this->get(route('requests.show', 41))->assertOk()->assertSee('Partiellement disponible')->assertSee('3 200 F')->assertSee('par Yao Serge')->assertSee('R4K7PQ')->assertDontSee('Envoyer la réponse');
+        $this->get(route('requests.index', ['tab' => 'answered', 'id' => 41]))->assertOk()->assertSee('En partie')->assertSee('3 200 F')->assertSee('par Yao Serge')->assertDontSee('data-send', false);
     }
 
     public function test_le_code_libre_du_comptoir_reste_affiche(): void
     {
-        $this->api['GET codes'] = [200, $this->list([$this->code('K7P2QX', 'comptoir', 'unused'), $this->code('ZZ99AA', 'comptoir', 'used')])];
+        $this->api['GET codes/draft'] = [200, ['data' => ['code' => 'K7P2QX']]];
+        $this->api['GET codes'] = [200, $this->list([$this->code('ZZ99AA', 'comptoir', 'used')])];
 
         $this->get(route('codes.create'))->assertOk()->assertSee('K7P2QX')->assertSee('Utilisé');
+        $this->get(route('codes.create'))->assertOk()->assertSee('K7P2QX');
+        $this->assertCount(1, Http::recorded(fn ($request) => str_ends_with($request->url(), 'codes/draft'))); // le brouillon reste en session
     }
 
     public function test_sans_code_libre_un_nouveau_code_est_cree(): void
     {
-        $this->api['GET codes'] = [200, $this->list([$this->code('ZZ99AA', 'notification', 'unused')])];
+        $this->api['GET codes/draft'] = [200, ['data' => ['code' => 'NEW123']]];
+        $this->api['GET codes'] = [200, $this->list()];
         $this->api['POST codes'] = [201, ['data' => $this->code('NEW123', 'comptoir', 'unused')]];
 
         $this->get(route('codes.create'))->assertOk()->assertSee('NEW123');
-        $this->assertCalled('POST codes');
+        $this->post(route('codes.store'))->assertRedirect(route('codes.create'))->assertSessionHas('last_code.code', 'NEW123');
+        $this->assertCalled('POST codes', ['code' => 'NEW123']);
     }
 
     public function test_envoi_d_un_code_dans_l_application_du_patient(): void
     {
-        $this->api['GET codes'] = [200, $this->list([$this->code('K7P2QX', 'comptoir', 'unused')])];
+        $this->api['GET codes/draft'] = [200, ['data' => ['code' => 'SND456']]];
+        $this->api['GET codes'] = [200, $this->list()];
         $this->api['POST codes/lookup'] = [200, ['data' => ['id' => 'RP-48213', 'name' => 'Aminata K.', 'phone' => '07 •• •• •• 56']]];
         $this->api['POST codes/send'] = [201, ['data' => $this->code('SND456', 'notification', 'unused')]];
 
-        $this->from(route('codes.create'))->post(route('codes.lookup'), ['client' => '0708123456'])->assertRedirect(route('codes.create'));
+        $this->from(route('codes.create', ['mode' => 'notif']))->post(route('codes.lookup'), ['client' => '0708123456'])->assertRedirect(route('codes.create', ['mode' => 'notif']));
         $this->assertCalled('POST codes/lookup', ['client' => '0708123456']);
-        $this->get(route('codes.create'))->assertSee('Aminata K.')->assertSee('RP-48213');
+        $this->get(route('codes.create', ['mode' => 'notif']))->assertSee('Aminata K.')->assertSee('RP-48213');
 
-        $this->post(route('codes.notify'), ['client' => 'RP-48213'])->assertRedirect(route('codes.create'))->assertSessionHas('status', "Code SND456 envoyé dans l'application du patient.");
-        $this->assertCalled('POST codes/send', ['client' => 'RP-48213']);
+        $this->post(route('codes.notify'), ['client' => 'RP-48213'])->assertRedirect(route('codes.create', ['mode' => 'notif']))->assertSessionHas('last_code.via', 'notification');
+        $this->assertCalled('POST codes/send', ['client' => 'RP-48213', 'code' => 'SND456']);
     }
 
     public function test_patient_introuvable(): void
     {
         $this->api['POST codes/lookup'] = [404, ['error' => 'client_not_found', 'message' => 'Aucun compte pour ce numéro.']];
 
-        $this->from(route('codes.create'))->post(route('codes.lookup'), ['client' => '0700000000'])->assertSessionHasErrors(['api' => 'Aucun compte pour ce numéro.']);
+        $this->from(route('codes.create'))->post(route('codes.lookup'), ['client' => '0700000000'])->assertSessionHas('not_found', 'Aucun compte pour ce numéro.');
     }
 
     public function test_mises_de_cote(): void
     {
         $this->api['GET reservations'] = [200, $this->list([$this->reservation()], ['counts' => ['to_confirm' => 1, 'to_pickup' => 0, 'picked' => 4, 'expired' => 2], 'enabled' => false])];
 
-        $this->get(route('reservations.index'))->assertOk()->assertSee('R4K7PQ')->assertSee('07 •• •• •• 56')->assertSee('6 400 F')->assertSee('suspendues');
+        $this->api['GET reservations/9'] = [200, ['data' => $this->reservation()]];
+
+        $this->get(route('reservations.index'))->assertOk()->assertSee('R4K7PQ')->assertSee('07 •• •• •• 56')->assertSee('6 400 F')->assertSee('désactivées');
     }
 
     public function test_confirmer_et_refuser(): void
@@ -121,7 +138,7 @@ class CounterTest extends TestCase
         $this->api['POST reservations/9/confirm'] = [200, ['data' => $this->reservation(['status' => 'to_pickup'])]];
         $this->api['POST reservations/9/refuse'] = [200, ['data' => $this->reservation(['status' => 'refused'])]];
 
-        $this->from(route('reservations.show', 9))->post(route('reservations.confirm', 9))->assertRedirect(route('reservations.show', 9));
+        $this->post(route('reservations.confirm', 9))->assertRedirect(route('reservations.index', ['tab' => 'to_pickup', 'id' => 9]));
         $this->post(route('reservations.refuse', 9), ['reason' => 'Rupture de stock'])->assertRedirect(route('reservations.index'));
 
         $this->assertCalled('POST reservations/9/confirm');
@@ -136,9 +153,11 @@ class CounterTest extends TestCase
 
         $this->post(route('reservations.lookup'), ['code' => 'r4k 7pq'])->assertRedirect(route('reservations.show', 9));
         $this->assertCalled('POST reservations/lookup', ['code' => 'r4k 7pq']);
-        $this->get(route('reservations.show', 9))->assertOk()->assertSee('Remise des produits')->assertSee('Orange Money');
+        $this->get(route('reservations.show', 9))->assertRedirect(route('reservations.index', ['tab' => 'to_pickup', 'id' => 9]));
+        $this->api['GET reservations'] = [200, $this->list([$this->reservation(['status' => 'to_pickup'])], ['counts' => ['to_confirm' => 0, 'to_pickup' => 1, 'picked' => 0, 'expired' => 0], 'enabled' => true])];
+        $this->get(route('reservations.index', ['tab' => 'to_pickup', 'id' => 9]))->assertOk()->assertSee('Valider le retrait')->assertSee('Orange Money');
 
-        $this->post(route('reservations.pickup'), ['code' => 'R4K7PQ', 'counter_payment' => 'wave', 'prescription_checked' => '1'])->assertRedirect(route('reservations.show', 9));
+        $this->post(route('reservations.pickup'), ['code' => 'R4K7PQ', 'counter_payment' => 'wave', 'prescription_checked' => '1'])->assertRedirect(route('reservations.index', ['tab' => 'picked', 'id' => 9]));
         $this->assertCalled('POST reservations/pickup', ['prescription_checked' => true, 'code' => 'R4K7PQ', 'counter_payment' => 'wave']);
     }
 

@@ -15,17 +15,18 @@ class ArticleController extends Controller
 {
     public function __construct(private ApiClient $api) {}
 
-    public function index(Request $request)
+    public function index(Request $request, ?array $editing = null)
     {
         $type = in_array($request->get('type'), ['conseil', 'astuce'], true) ? $request->get('type') : null;
         $list = $this->api->get('articles', array_filter(['type' => $type]));
 
-        return view('articles.index', ['articles' => $list['data'], 'totals' => $list['totals'], 'type' => $type]);
+        return view('articles.index', ['articles' => $list['data'], 'totals' => $list['totals'], 'themes' => $list['themes'], 'type' => $type, 'editing' => $editing]);
     }
 
-    public function create()
+    /** L'éditeur s'ouvre en fenêtre au-dessus de la liste. */
+    public function create(Request $request)
     {
-        return view('articles.form', ['a' => ['id' => null, 'type' => 'conseil', 'theme' => null, 'title' => '', 'body' => '', 'status' => 'draft', 'cover_url' => null], 'themes' => $this->themes()]);
+        return $this->index($request, ['id' => null, 'type' => 'conseil', 'theme' => null, 'title' => '', 'body' => '', 'status' => 'draft', 'cover_url' => null]);
     }
 
     public function store(Request $request)
@@ -36,9 +37,9 @@ class ArticleController extends Controller
         return $this->finish($request, $article['id'], 'draft');
     }
 
-    public function edit(int $article)
+    public function edit(Request $request, int $article)
     {
-        return view('articles.form', ['a' => $this->api->get("articles/{$article}")['data'], 'themes' => $this->themes()]);
+        return $this->index($request, $this->api->get("articles/{$article}")['data']);
     }
 
     public function update(Request $request, int $article)
@@ -103,10 +104,5 @@ class ArticleController extends Controller
             'title' => ['required', 'string', 'max:80'],
             'body' => ['nullable', 'string', 'max:1200'],
         ]);
-    }
-
-    private function themes(): array
-    {
-        return $this->api->get('articles')['themes'];
     }
 }

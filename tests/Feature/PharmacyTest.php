@@ -13,10 +13,11 @@ class PharmacyTest extends TestCase
     {
         $this->signIn();
         $this->api['GET conversations/5'] = [200, ['data' => $this->conversation()]];
-        $this->api['GET conversations'] = [200, $this->list([$this->conversation(['unread' => 2, 'last_message' => ['body' => 'Bonjour docteur']])], ['unread_count' => 2])];
+        $this->api['GET conversations'] = [200, $this->list([$this->conversation(['unread' => 2, 'last_message' => ['id' => 2, 'from' => 'client', 'author' => null, 'body' => 'Bonjour docteur', 'attachment_kind' => null, 'attachment_url' => null, 'read' => false, 'sent_at' => now()->toIso8601String()]])], ['unread_count' => 2])];
         $this->api['POST conversations/5/messages'] = [200, ['data' => $this->conversation()]];
 
-        $this->get(route('conversations.show', 5))->assertOk()->assertSee('07 •• •• •• 56')->assertSee('Puis-je prendre du paracétamol ?')->assertSee('Clôturer');
+        $this->get(route('conversations.show', 5))->assertOk()->assertSee('Patient · 07 •• •• 56')->assertSee('Puis-je prendre du paracétamol ?')->assertSee('Bonjour docteur')->assertSee('Clôturer');
+        $this->get(route('conversations.index'))->assertRedirect(route('conversations.show', 5));
         $this->post(route('conversations.send', 5), ['body' => 'Oui, 1 g toutes les 6 heures.'])->assertRedirect(route('conversations.show', 5));
 
         $this->assertCalled('POST conversations/5/messages', ['body' => 'Oui, 1 g toutes les 6 heures.']);
@@ -49,8 +50,8 @@ class PharmacyTest extends TestCase
         $this->signIn();
         $this->api['GET articles'] = [200, ['data' => [$this->article()], 'totals' => ['views' => 120, 'conversations' => 3, 'likes' => 18], 'themes' => ['Paludisme', 'Prévention']]];
 
-        $this->get(route('articles.index'))->assertOk()->assertSee('Se protéger du paludisme')->assertSee('120')->assertSee('Envoyer en relecture');
-        $this->get(route('articles.create'))->assertOk()->assertSee('<option >Paludisme</option>', false);
+        $this->get(route('articles.index'))->assertOk()->assertSee('Se protéger du paludisme')->assertSee('120')->assertSee('Pharmacie Les Flamboyants')->assertDontSee('data-back', false);
+        $this->get(route('articles.create'))->assertOk()->assertSee('data-back', false)->assertSee('value="Paludisme"', false);
     }
 
     public function test_nouveau_conseil_avec_image_envoye_en_relecture(): void
@@ -96,11 +97,18 @@ class PharmacyTest extends TestCase
             'period' => 'month', 'from' => now()->subDays(29)->toIso8601String(), 'to' => now()->toIso8601String(),
             'figures' => ['codes' => 40, 'requests' => 52, 'responses' => 48, 'responses_all' => 30, 'response_rate' => 92, 'answer_seconds' => 130, 'reservations' => 11, 'pickups' => 9, 'fees' => 330],
             'changes' => ['codes' => 10, 'requests' => -5, 'responses' => null, 'responses_all' => null, 'response_rate' => 2, 'answer_seconds' => -20, 'reservations' => null, 'pickups' => null, 'fees' => 50],
-            'chart' => [['label' => '12/11', 'from' => now()->toIso8601String(), 'value' => 3], ['label' => '13/11', 'from' => now()->toIso8601String(), 'value' => 0]],
+            'chart' => [
+                ['label' => '2026-11-12', 'from' => '2026-11-12', 'value' => 3, 'answered' => 3, 'all' => 2, 'partial' => 1, 'none' => 0, 'answer_seconds' => 70, 'codes' => 4],
+                ['label' => '2026-11-13', 'from' => '2026-11-13', 'value' => 0, 'answered' => 0, 'all' => 0, 'partial' => 0, 'none' => 0, 'answer_seconds' => null, 'codes' => 0],
+            ],
+            'members' => [['id' => 2, 'name' => 'Yao Serge', 'role' => 'assistant', 'job_title' => 'Préparateur', 'active' => true, 'codes' => 12, 'responses' => 20, 'answer_seconds' => 80, 'pickups' => 3, 'messages' => 1, 'articles' => 0, 'last_action_at' => now()->toIso8601String()]],
         ]]];
+        $this->api['GET activity/journal'] = [200, ['data' => [['id' => 51, 'action' => 'Code remis au comptoir', 'category' => 'codes', 'target' => 'K7P 42Q', 'details' => 'K7P 42Q · au comptoir', 'device' => 'web', 'member' => ['id' => 2, 'name' => 'Yao Serge'], 'at' => now()->toIso8601String()]],
+            'meta' => ['current_page' => 1, 'last_page' => 1, 'total' => 1], 'filters' => ['codes' => 'Codes', 'reponses' => 'Réponses']]];
 
-        $this->get(route('activity.index', ['period' => 'month']))->assertOk()->assertSee('92 %')->assertSee('2 min 10 s')->assertSee('330 F')->assertSee('-5 %')->assertSee('12/11');
+        $this->get(route('activity.index', ['period' => 'month']))->assertOk()->assertSee('<b>52</b>', false)->assertSee('2 min 10')->assertSee('Préparateur')->assertSee('K7P 42Q · au comptoir');
         $this->assertCalled('GET activity');
+        $this->assertCalled('GET activity/journal');
     }
 
     public function test_box(): void
@@ -115,7 +123,7 @@ class PharmacyTest extends TestCase
         $this->api['GET box/collections'] = [200, $this->list([])];
         $this->api['POST box/collect'] = [200, ['data' => []]];
 
-        $this->get(route('box.show'))->assertOk()->assertSee('BX-A1B2')->assertSee('90 %')->assertSee('La box doit être vidée')->assertSee('Doliprane (2)')->assertSee('<svg', false);
+        $this->get(route('box.show'))->assertOk()->assertSee('BX-A1B2')->assertSee('90')->assertSee('Doliprane · 2')->assertSee('<svg', false);
         $this->from(route('box.show'))->post(route('box.collect'))->assertRedirect(route('box.show'));
         $this->assertCalled('POST box/collect');
     }
@@ -125,7 +133,7 @@ class PharmacyTest extends TestCase
         $this->signIn();
         $this->api['GET box'] = [200, ['data' => null]];
 
-        $this->get(route('box.show'))->assertOk()->assertSee('Aucune box');
+        $this->get(route('box.show'))->assertOk()->assertSee('pas encore de box', false);
     }
 
     public function test_equipe_le_titulaire_gere_les_membres(): void
@@ -137,7 +145,7 @@ class PharmacyTest extends TestCase
         $this->api['PATCH team/2'] = [200, ['data' => []]];
         $this->api['DELETE team/2'] = [204, ''];
 
-        $this->get(route('team.index'))->assertOk()->assertSee('Ajouter un membre')->assertSee("Retirer de l'équipe", false);
+        $this->get(route('team.index'))->assertOk()->assertSee('Ajouter un assistant')->assertSee('Supprimer Yao Serge');
         $this->post(route('team.store'), ['name' => 'Koffi Jean', 'phone' => '05 44 12 09 87', 'rights' => ['home', 'reply']]);
         $this->assertCalled('POST team', ['phone' => '0544120987', 'email' => null, 'rights' => ['home', 'reply'], 'name' => 'Koffi Jean']);
 
@@ -153,7 +161,7 @@ class PharmacyTest extends TestCase
         $this->signIn('assistant', ['home', 'team']);
         $this->api['GET team'] = [200, $this->team()];
 
-        $this->get(route('team.index'))->assertOk()->assertSee('Seul le titulaire')->assertDontSee('Ajouter un membre');
+        $this->get(route('team.index'))->assertOk()->assertSee('Seul le titulaire')->assertDontSee('Ajouter un assistant');
         $this->post(route('team.store'), ['name' => 'X', 'phone' => '0500000000'])->assertForbidden();
     }
 
@@ -164,8 +172,9 @@ class PharmacyTest extends TestCase
         $this->api['PATCH profile'] = [200, ['data' => $this->profile()]];
 
         $this->get(route('profile.edit', ['tab' => 'infos']))->assertOk()->assertSee('Tension artérielle')->assertSee('07:30');
-        $hours = array_fill_keys(['lun', 'mar', 'mer', 'jeu', 'ven', 'sam'], ['open' => '07:30', 'close' => '20:00']);
-        $this->put(route('profile.update'), ['section' => 'infos', 'hours' => $hours + ['dim' => ['open' => '08:00', 'close' => '12:00', 'closed' => '1']], 'services' => ['tension']]);
+        $this->put(route('profile.update'), ['section' => 'infos', 'services' => ['tension'], 'hours' => [
+            'week' => ['on' => '1', 'open' => '07:30', 'close' => '20:00'], 'sam' => ['on' => '1', 'open' => '07:30', 'close' => '20:00'], 'dim' => ['open' => '08:00', 'close' => '12:00'],
+        ]]);
 
         $this->assertCalled('PATCH profile', ['hours' => array_fill_keys(['lun', 'mar', 'mer', 'jeu', 'ven', 'sam'], ['open' => '07:30', 'close' => '20:00']) + ['dim' => null], 'services' => ['tension']]);
     }
@@ -188,7 +197,7 @@ class PharmacyTest extends TestCase
         $this->api['PUT profile/organismes/7'] = [200, ['data' => $this->profile()]];
         $this->api['POST profile/organismes'] = [201, ['data' => $this->profile()]];
 
-        $this->get(route('profile.edit'))->assertOk()->assertSee('<option value="MUGEFCI">', false)->assertSee('Confirmez vos agréments')->assertSee('NOUVEAU');
+        $this->get(route('profile.edit'))->assertOk()->assertSee('"name":"MUGEFCI"', false)->assertSee('Confirmez vos agréments')->assertSee('NOUVEAU');
         $this->post(route('profile.organismes.add'), ['name' => 'mugefci']);
         $this->assertCalled('PUT profile/organismes/7');
         $this->post(route('profile.organismes.add'), ['name' => 'Assur Plus', 'type' => 'assurance']);
@@ -212,7 +221,7 @@ class PharmacyTest extends TestCase
             'next' => ['starts_at' => '2026-12-19T19:00:00+00:00', 'ends_at' => '2026-12-26T08:00:00+00:00'],
             'shifts' => [['starts_at' => '2026-12-19T19:00:00+00:00', 'ends_at' => '2026-12-26T08:00:00+00:00']]]]];
 
-        $this->get(route('profile.edit', ['tab' => 'garde', 'month' => '2026-12']))->assertOk()->assertSee('Prochaine garde')->assertSee('19/12/2026 19:00')->assertSee('tab=garde&month=2027-01', false);
+        $this->get(route('profile.edit', ['tab' => 'garde', 'month' => '2026-12']))->assertOk()->assertSee('Du 19 déc. au 26 déc.')->assertSee('d g gs', false)->assertSee('tab=garde&amp;month=2027-01', false);
     }
 
     private function conversation(array $data = []): array
@@ -226,7 +235,7 @@ class PharmacyTest extends TestCase
 
     private function article(array $data = []): array
     {
-        return $data + ['id' => 3, 'type' => 'conseil', 'theme' => 'Paludisme', 'title' => 'Se protéger du paludisme', 'body' => '', 'author' => 'Awa Koné', 'shares' => 0, 'minutes' => 1,
+        return $data + ['id' => 3, 'type' => 'conseil', 'theme' => 'Paludisme', 'title' => 'Se protéger du paludisme', 'body' => '', 'author' => 'Awa Koné', 'shares' => 0, 'minutes' => 1, 'pharmacy' => ['code' => 'OFF-0102', 'name' => 'Pharmacie Les Flamboyants'],
             'cover_url' => null, 'likes' => 18, 'published_at' => null, 'status' => 'draft', 'views' => 120, 'reports' => 0, 'conversations' => 3, 'updated_at' => now()->toIso8601String()];
     }
 
@@ -234,8 +243,8 @@ class PharmacyTest extends TestCase
     {
         return [
             'data' => [
-                ['id' => 1, 'name' => 'Awa Koné', 'phone' => '0758171619', 'email' => null, 'role' => 'titulaire', 'rights' => array_keys(config('rights')), 'active' => true, 'last_login_at' => null, 'last_device' => null],
-                ['id' => 2, 'name' => 'Yao Serge', 'phone' => '0544120987', 'email' => null, 'role' => 'assistant', 'rights' => ['home'], 'active' => true, 'last_login_at' => now()->toIso8601String(), 'last_device' => 'mobile'],
+                ['id' => 1, 'name' => 'Awa Koné', 'phone' => '0758171619', 'email' => null, 'role' => 'titulaire', 'job_title' => null, 'rights' => array_keys(config('rights')), 'active' => true, 'last_login_at' => null, 'last_device' => null],
+                ['id' => 2, 'name' => 'Yao Serge', 'phone' => '0544120987', 'email' => null, 'role' => 'assistant', 'job_title' => 'Préparateur', 'rights' => ['home'], 'active' => true, 'last_login_at' => now()->toIso8601String(), 'last_device' => 'mobile'],
             ],
             'rights' => collect(config('rights'))->map(fn ($r, $k) => ['key' => $k, 'label' => $r[0]])->values()->all(),
         ];

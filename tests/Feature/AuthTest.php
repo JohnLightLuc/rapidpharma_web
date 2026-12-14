@@ -12,7 +12,7 @@ class AuthTest extends TestCase
     public function test_un_visiteur_est_renvoye_vers_la_connexion(): void
     {
         $this->get('/')->assertRedirect(route('login'));
-        $this->get(route('login'))->assertOk()->assertSee('Recevoir un code');
+        $this->get(route('login'))->assertOk()->assertSee('Recevoir le code');
     }
 
     public function test_le_code_part_au_numero_saisi_sans_espaces(): void
@@ -22,7 +22,7 @@ class AuthTest extends TestCase
         $this->post(route('login.send'), ['mode' => 'tel', 'login' => '07 58 17 16 19'])->assertRedirect(route('login'));
 
         $this->assertCalled('POST auth/code', ['phone' => '0758171619']);
-        $this->get(route('login'))->assertSee('Code envoyé à')->assertSee('0758171619')->assertSee('Renvoyer dans');
+        $this->get(route('login'))->assertSee('Code envoyé à')->assertSee('0758171619')->assertSee('renvoi possible dans');
     }
 
     public function test_connexion_par_e_mail(): void

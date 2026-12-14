@@ -1,33 +1,67 @@
 @extends('layouts.app')
 @section('title', 'Tableau de bord')
-@push('head')<meta http-equiv="refresh" content="60">@endpush
 @section('content')
-@php($t = $d['today'])
-<div class="grid-kpi">
-    <div class="kpi"><span class="l"><span class="ms">pin</span>Codes remis aujourd'hui</span><span class="v">{{ $t['codes'] }}</span></div>
-    <div class="kpi"><span class="l"><span class="ms">inbox</span>Requêtes reçues aujourd'hui</span><span class="v">{{ $t['requests'] }}</span></div>
-    <div class="kpi"><span class="l"><span class="ms">timer</span>Délai moyen de réponse</span><span class="v">@duree($t['answer_seconds'])</span></div>
-    @if ($d['box'])<a class="kpi" href="{{ route('box.show') }}" style="color:inherit"><span class="l"><span class="ms">recycling</span>Box de collecte</span><span class="v">{{ $d['box']['fill_percent'] }} %</span>@if ($d['box']['alert'])<small style="color:var(--rp-amber)">À vider</small>@endif</a>@endif
+@use('App\Api\Ui')
+@php($me = auth('officine')->user())
+<div data-autorefresh="60" hidden></div>
+@include('partials.phead', ['icon' => 'space_dashboard', 'title' => "Vue d'ensemble de la journée", 'text' => "Traitez d'abord les requêtes en attente, puis les mises de côté à confirmer.",
+    'steps' => ['Répondre aux requêtes', 'Confirmer les mises de côté', 'Remettre des codes'], 'cta' => $me->can('reply') ? ['Voir les requêtes', route('requests.index')] : null])
+<div class="kpis">
+    <a class="kpi" href="{{ route('requests.index') }}"><span class="ico or"><span class="ms">inbox</span></span><div><b>{{ $d['requests'] }}</b><span>Requêtes en attente</span></div></a>
+    <a class="kpi" href="{{ route('codes.create') }}"><span class="ico gr"><span class="ms">pin</span></span><div><b>{{ $d['today']['codes'] }}</b><span>Codes remis</span></div></a>
+    <a class="kpi" href="{{ route('reservations.index') }}"><span class="ico gr"><span class="ms">inventory</span></span><div><b>{{ $d['reservations']['to_confirm'] + $d['reservations']['to_pickup'] }}</b><span>Mises de côté actives</span></div></a>
+    <a class="kpi" href="{{ route('activity.index') }}"><span class="ico gy"><span class="ms">timer</span></span><div><b>{{ Ui::duration($d['today']['answer_seconds']) }}</b><span>Délai moyen de réponse</span></div></a>
 </div>
-<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
-    @if ($requests !== null)
-    <div class="card"><div class="actions" style="justify-content:space-between;margin-bottom:10px"><b>Requêtes à traiter ({{ $d['requests'] }})</b><a href="{{ route('requests.index') }}">Tout voir</a></div>
-        <table class="table">@forelse ($requests as $r)<tr><td><a href="{{ route('requests.show', $r['id']) }}">{{ $r['zone'] ?: 'Requête' }}</a></td><td>{{ count($r['products']) ?: ucfirst($r['mode']) }}@if (count($r['products'])) produit(s)@endif · {{ $r['distance_km'] }} km</td><td style="text-align:right" data-deadline="{{ $r['closes_at'] }}"></td></tr>@empty<tr><td style="color:var(--rp-muted)">Aucune requête en attente.</td></tr>@endforelse</table>
+<div class="home">
+    <div class="card">
+        <div class="row"><span class="card-title">Requêtes en attente</span><span class="count-o">{{ $d['requests'] }}</span><span class="grow"></span><a class="link" href="{{ route('requests.index') }}">Tout voir →</a></div>
+        @if ($requests === null)
+            <div class="note lock"><span class="ms">lock</span>Votre accès ne comprend pas la réponse aux requêtes.</div>
+        @else
+            @forelse ($requests as $r)
+                @php($el = -Ui::seconds($r['received_at']))
+                @php($win = max(1, \Carbon\Carbon::parse($r['received_at'])->diffInSeconds(\Carbon\Carbon::parse($r['closes_at']))))
+                @php($hot = Ui::seconds($r['closes_at']) < 600)
+                <a class="pend" href="{{ route('requests.index', ['id' => $r['id']]) }}">
+                    <span class="thumb" @if ($r['photo_url']) style="background-image:url('{{ $r['photo_url'] }}')" @endif>@unless ($r['photo_url'])<span class="ms">{{ $r['mode'] === 'ordonnance' ? 'description' : 'medication' }}</span>@endunless</span>
+                    <div class="grow" style="display:flex;flex-direction:column;gap:2px">
+                        <span class="ellipsis" style="font:600 14px var(--font)">{{ Ui::requestTitle($r) }}</span>
+                        <span class="muted small">{{ Ui::coverage($r['coverage']) }} · {{ Ui::distance($r['distance_km']) }} · reçue {{ Ui::ago($r['received_at']) }}</span>
+                        <div @class(['bar', 'hot' => $hot])><i style="width:{{ min(100, round($el / $win * 100)) }}%"></i></div>
+                    </div>
+                    <span class="btn sm">Répondre</span>
+                </a>
+            @empty
+                <div class="empty">Aucune requête en attente. Une sonnerie vous préviendra.</div>
+            @endforelse
+        @endif
     </div>
-    @endif
-    @if ($reservations !== null)
-    <div class="card"><div class="actions" style="justify-content:space-between;margin-bottom:10px"><b>Mises de côté à confirmer ({{ $d['reservations']['to_confirm'] }}) · à retirer ({{ $d['reservations']['to_pickup'] }})</b><a href="{{ route('reservations.index') }}">Tout voir</a></div>
-        <table class="table">@forelse ($reservations as $r)<tr><td><a href="{{ route('reservations.show', $r['id']) }}">{{ $r['pickup_code'] }}</a></td><td>{{ $r['patient'] }}</td><td>@money($r['total_counter'])</td><td style="text-align:right" data-deadline="{{ $r['expires_at'] }}"></td></tr>@empty<tr><td style="color:var(--rp-muted)">Aucune mise de côté à confirmer.</td></tr>@endforelse</table>
+    <div class="col" style="gap:20px">
+        @if ($me->can('codes'))
+        <div class="cta-dark">
+            <b>Ordonnance non servie en totalité ?</b>
+            <span>Remettez un code de recherche au patient. Usage unique, valable 24 h.</span>
+            <a class="btn white lg" href="{{ route('codes.create') }}">Générer un code</a>
+        </div>
+        @endif
+        <div class="card" style="gap:10px">
+            <div class="row"><span class="card-title grow">Mises de côté actives</span><a class="link" href="{{ route('reservations.index') }}">Gérer →</a></div>
+            @if ($reservations === null)
+                <div class="note lock"><span class="ms">lock</span>Votre accès ne comprend pas les mises de côté.</div>
+            @else
+                @forelse ($reservations as $m)
+                    <a class="hot-resa" href="{{ route('reservations.index', ['tab' => $m['status'], 'id' => $m['id']]) }}">
+                        <span class="cd" data-left-to="{{ $m['expires_at'] }}">{{ Ui::left($m['expires_at']) ?? 'Délai dépassé' }}</span>
+                        <div class="grow" style="display:flex;flex-direction:column">
+                            <span class="ellipsis" style="font:600 13px var(--font)">{{ Ui::items($m['items']) }}</span>
+                            <span class="muted tiny">{{ Ui::RESERVATIONS[$m['status']][0] }} · {{ $m['pickup_code'] }}</span>
+                        </div>
+                    </a>
+                @empty
+                    <div class="empty">Aucune mise de côté en cours.</div>
+                @endforelse
+            @endif
+        </div>
     </div>
-    @endif
-    @if ($d['conversations'])
-    <a class="card" href="{{ route('conversations.index') }}" style="color:inherit;display:flex;flex-direction:column;gap:6px"><b><span class="ms" style="color:var(--rp-green-700)">forum</span> Discussions</b><span>{{ $d['conversations']['open'] }} ouverte(s) · {{ $d['conversations']['unread'] }} message(s) non lu(s)</span></a>
-    @endif
 </div>
-@if (auth('officine')->user()->can('retrait'))
-<form class="card actions" method="POST" action="{{ route('reservations.lookup') }}" style="align-items:end">@csrf
-    <div class="field" style="flex:1;min-width:220px"><label for="pickup">Retrait rapide · code présenté par le patient</label><input class="input" id="pickup" name="code" data-uppercase placeholder="Ex. R4K 7PQ" required style="text-transform:uppercase"></div>
-    <button class="btn btn-primary"><span class="ms">qr_code_scanner</span>Vérifier le code</button>
-</form>
-@endif
 @endsection

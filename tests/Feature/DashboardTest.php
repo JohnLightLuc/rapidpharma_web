@@ -18,8 +18,8 @@ class DashboardTest extends TestCase
         $this->api['GET reservations'] = [200, $this->list([], ['counts' => [], 'enabled' => true])];
 
         $this->get('/')->assertOk()
-            ->assertSee('1 min 35 s')->assertSee('88 %')->assertSee('À vider')
-            ->assertSee('Requêtes à traiter (3)')->assertSee('Domicile · Yopougon')
+            ->assertSee('1 min 35')->assertSee('Requêtes en attente')->assertSee('<span class="count-o">3</span>', false)
+            ->assertSee('Amoxicilline 500 mg')
             ->assertSee('<span class="nav-badge">3</span>', false);
     }
 
@@ -42,7 +42,7 @@ class DashboardTest extends TestCase
         $this->signIn('assistant', ['home', 'reply']);
         $this->api['GET requests'] = [200, $this->list([], ['pending_count' => 0])];
 
-        $this->get(route('requests.index'))->assertOk()->assertSee('Yao Serge')->assertSee('Assistant')->assertSee('lock</span>', false);
+        $this->get(route('requests.index'))->assertOk()->assertSee('Yao Serge')->assertSee('Assistant')->assertSee('nav-item locked', false)->assertSee('Remise de codes 🔒');
     }
 
     public function test_disponibilite(): void

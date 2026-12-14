@@ -24,8 +24,11 @@ class DashboardController extends Controller
 
         return view('dashboard', [
             'd' => Counters::keep($this->api->get('dashboard')['data']),
-            'requests' => $member->can('reply') ? array_slice($this->api->get('requests', ['tab' => 'pending'])['data'], 0, 5) : null,
-            'reservations' => $member->can('retrait') ? array_slice($this->api->get('reservations', ['tab' => 'to_confirm'])['data'], 0, 5) : null,
+            'requests' => $member->can('reply') ? collect($this->api->get('requests', ['tab' => 'pending'])['data'])->sortBy('closes_at')->take(5)->values()->all() : null,
+            'reservations' => $member->can('retrait') ? array_slice(array_merge(
+                $this->api->get('reservations', ['tab' => 'to_confirm'])['data'],
+                $this->api->get('reservations', ['tab' => 'to_pickup'])['data'],
+            ), 0, 5) : null,
         ]);
     }
 

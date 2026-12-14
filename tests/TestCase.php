@@ -21,7 +21,10 @@ abstract class TestCase extends BaseTestCase
     {
         parent::setUp();
         config(['rapidpharma.api.url' => 'http://api.test/api/v1']);
-        $this->api = ['GET dashboard' => [200, ['data' => $this->dashboard()]]];
+        $this->api = [
+            'GET dashboard' => [200, ['data' => $this->dashboard()]],
+            'GET notifications' => [200, ['data' => [], 'unread_count' => 0]],
+        ];
 
         Http::fake(function (Request $request) {
             $call = $request->method().' '.$this->path($request);

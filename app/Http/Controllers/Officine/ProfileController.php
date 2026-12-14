@@ -10,7 +10,10 @@ use Illuminate\Support\Str;
 /** Onglets : Prises en charge · Horaires et services · Contacts et carte · Calendrier de garde. */
 class ProfileController extends Controller
 {
-    public const TABS = ['agr' => 'Prises en charge', 'infos' => 'Horaires et services', 'contact' => 'Contacts et carte', 'garde' => 'Calendrier de garde'];
+    public const TABS = ['agr' => 'Agréments', 'infos' => 'Horaires & services', 'contact' => 'Contacts & carte', 'garde' => 'Calendrier de garde'];
+
+    /** Horaires saisis par groupe de jours, comme sur la maquette. */
+    public const GROUPS = ['week' => ['Lundi – vendredi', ['lun', 'mar', 'mer', 'jeu', 'ven']], 'sam' => ['Samedi', ['sam']], 'dim' => ['Dimanche', ['dim']]];
 
     public const DAYS = ['lun' => 'Lundi', 'mar' => 'Mardi', 'mer' => 'Mercredi', 'jeu' => 'Jeudi', 'ven' => 'Vendredi', 'sam' => 'Samedi', 'dim' => 'Dimanche'];
 
@@ -70,13 +73,15 @@ class ProfileController extends Controller
         return back()->with('status', 'Prises en charge confirmées pour ce trimestre.');
     }
 
-    /** La semaine entière est envoyée ; un jour coché « fermé » vaut null. */
+    /** La semaine entière est envoyée ; un groupe non ouvert vaut null pour chacun de ses jours. */
     private function hours(Request $request): array
     {
         $hours = [];
-        foreach (array_keys(self::DAYS) as $day) {
-            $row = $request->input("hours.{$day}", []);
-            $hours[$day] = ($row['closed'] ?? false) ? null : ['open' => $row['open'] ?? '', 'close' => $row['close'] ?? ''];
+        foreach (self::GROUPS as $group => [, $days]) {
+            $row = $request->input("hours.{$group}", []);
+            foreach ($days as $day) {
+                $hours[$day] = ($row['on'] ?? false) ? ['open' => $row['open'] ?? '', 'close' => $row['close'] ?? ''] : null;
+            }
         }
 
         return ['hours' => $hours, 'services' => array_values((array) $request->input('services', []))];

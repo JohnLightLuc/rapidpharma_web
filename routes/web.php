@@ -30,6 +30,8 @@ Route::middleware('auth:officine')->group(function () {
 Route::middleware(['auth:officine', 'right'])->group(function () {
     Route::get('/', [O\DashboardController::class, 'index'])->name('dashboard');
     Route::post('disponibilite', [O\DashboardController::class, 'availability'])->name('availability');
+    Route::post('notifications/{id}', [O\NotificationController::class, 'open'])->whereUuid('id')->name('notifications.open');
+    Route::post('notifications', [O\NotificationController::class, 'readAll'])->name('notifications.read');
 
     Route::middleware('right:reply')->group(function () {
         Route::get('requetes', [O\RequestController::class, 'index'])->name('requests.index');
@@ -41,6 +43,7 @@ Route::middleware(['auth:officine', 'right'])->group(function () {
     Route::middleware('right:codes')->group(function () {
         Route::get('codes', [O\CodeController::class, 'create'])->name('codes.create');
         Route::post('codes', [O\CodeController::class, 'store'])->name('codes.store');
+        Route::post('codes/nouveau', [O\CodeController::class, 'fresh'])->name('codes.fresh');
         Route::post('codes/client', [O\CodeController::class, 'lookup'])->name('codes.lookup');
         Route::post('codes/notification', [O\CodeController::class, 'notify'])->name('codes.notify');
     });
@@ -69,6 +72,7 @@ Route::middleware(['auth:officine', 'right'])->group(function () {
     });
 
     Route::get('activite', [O\ActivityController::class, 'index'])->middleware('right:activity')->name('activity.index');
+    Route::get('activite/export', [O\ActivityController::class, 'export'])->middleware('right:activity')->name('activity.export');
 
     Route::middleware('right:box')->group(function () {
         Route::get('box', [O\BoxController::class, 'show'])->name('box.show');

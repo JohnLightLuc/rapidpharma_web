@@ -15,7 +15,7 @@ class TeamController extends Controller
     {
         $team = $this->api->get('team');
 
-        return view('team.index', ['members' => $team['data'], 'rights' => $team['rights']]);
+        return view('team.index', ['members' => $team['data'], 'rights' => $team['rights'], 'jobTitles' => $team['job_titles'] ?? []]);
     }
 
     public function store(Request $request)
@@ -36,7 +36,7 @@ class TeamController extends Controller
     {
         $this->api->delete("team/{$member}");
 
-        return back()->with('status', 'Membre retiré de l\'équipe.');
+        return back()->with('status', 'Membre supprimé de l\'équipe. Son historique d\'actions reste conservé.');
     }
 
     private function data(Request $request): array
@@ -45,6 +45,7 @@ class TeamController extends Controller
             'name' => ['required', 'string', 'max:120'],
             'phone' => ['required', 'string', 'max:20'],
             'email' => ['nullable', 'email', 'max:190'],
+            'job_title' => ['nullable', 'string', 'max:60'],
             'rights' => ['array'],
             'rights.*' => ['string'],
         ]);

@@ -1,24 +1,39 @@
 @extends('layouts.guest')
 @section('title', 'Suivi de l\'inscription')
+@section('center', true)
 @section('content')
-<div class="card" style="display:flex;flex-direction:column;gap:14px">
-    <div class="actions" style="justify-content:space-between;align-items:center">
-        <h1 style="margin:0;font-size:22px;color:var(--rp-green-900)">{{ $p['name'] }}</h1>
-        <form method="POST" action="{{ route('logout') }}">@csrf<button class="btn btn-outline"><span class="ms">logout</span>Déconnexion</button></form>
+@use('App\Api\Ui')
+@php($st = $p['status'])
+@php($steps = [
+    ['send', 'Dossier envoyé', 'Le '.Ui::day($p['submitted_at'], true), 'done'],
+    ['fact_check', 'Vérification des pièces', match ($st) { 'more' => 'Complément demandé', 'rejected' => 'Inscription refusée', 'active' => 'Pièces conformes', default => 'Sous 48 h ouvrées' }, in_array($st, ['active'], true) ? 'done' : 'cur'],
+    ['storefront', 'Officine activée', $st === 'active' ? 'Visible des patients' : 'Après validation par RapidPharma', $st === 'active' ? 'done' : ''],
+])
+<div class="sign-card">
+    <div class="row"><div class="grow"><h2>Suivi de l'inscription</h2><span class="muted small">{{ $p['name'] }} · dossier {{ $p['code'] }}</span></div>
+        <form method="POST" action="{{ route('logout') }}">@csrf<button class="btn sm line"><span class="ms">logout</span>Déconnexion</button></form></div>
+    @foreach ($steps as [$icon, $label, $sub, $state])
+        <div class="suivi"><span @class(['dotc', $state])><span class="ms">{{ $state === 'cur' ? 'hourglass_top' : ($state === 'done' ? 'check' : $icon) }}</span></span><div><b>{{ $label }}</b><span>{{ $sub }}</span></div></div>
+    @endforeach
+    @if ($st === 'more')<div class="note"><span class="ms">info</span><span>RapidPharma demande un complément.@if ($p['review_note']) Motif : {{ $p['review_note'] }}@endif</span></div>@endif
+    @if ($st === 'rejected')<div class="note"><span class="ms">block</span><span>Votre inscription a été refusée.@if ($p['review_note']) Motif : {{ $p['review_note'] }}@endif Contactez le support RapidPharma.</span></div>@endif
+    <div>
+        @foreach ($p['documents'] as $d)
+            @php($c = ['ok' => ['Conforme', 'ok'], 'ko' => ['À reprendre', 'warn'], 'pending' => ['En vérification', 'mute']][$d['check']])
+            <div class="row" style="padding:10px 0;border-bottom:1px solid var(--line2)"><span class="grow" style="font-size:13px">{{ $documents[$d['type']] ?? $d['type'] }}</span><span class="tag {{ $c[1] }}">{{ $c[0] }}</span></div>
+        @endforeach
     </div>
-    <div>@include('partials.status', ['status' => $p['status']]) <small style="color:var(--rp-muted)">Dossier {{ $p['code'] }} · envoyé le @jour($p['submitted_at'])</small></div>
-    @if ($p['status'] === 'more')<div class="flash err">RapidPharma demande un complément.@if ($p['review_note']) Motif : {{ $p['review_note'] }}@endif</div>@endif
-    @if ($p['status'] === 'rejected')<div class="flash err">Votre inscription a été refusée.@if ($p['review_note']) Motif : {{ $p['review_note'] }}@endif Contactez le support RapidPharma.</div>@endif
-    <table class="table">@foreach ($p['documents'] as $d)<tr><td>{{ $documents[$d['type']] ?? $d['type'] }}</td><td style="text-align:right"><span class="pill pill-{{ ['ok' => 'ok', 'ko' => 'ko', 'pending' => 'warn'][$d['check']] }}">{{ ['ok' => 'Conforme', 'ko' => 'À reprendre', 'pending' => 'En vérification'][$d['check']] }}</span></td></tr>@endforeach</table>
-    @if ($p['status'] === 'more' && auth('officine')->user()->isTitulaire())
-    <form method="POST" action="{{ route('signup.complete') }}" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px">@csrf
-        <b>Envoyer les pièces corrigées</b>
-        @foreach ($p['documents'] as $d)@if ($d['check'] === 'ko')
-            <div class="field"><label for="{{ $d['type'] }}">{{ $documents[$d['type']] ?? $d['type'] }}</label><input class="input" type="file" id="{{ $d['type'] }}" name="{{ $d['type'] }}" accept=".pdf,.jpg,.jpeg,.png" style="padding-top:10px"></div>
-        @endif @endforeach
-        <button class="btn btn-primary" style="align-self:flex-start">Envoyer le complément</button>
-    </form>
+    @if ($st === 'more' && auth('officine')->user()->isTitulaire())
+        <form method="POST" action="{{ route('signup.complete') }}" enctype="multipart/form-data" class="col" style="gap:12px">@csrf
+            <b style="font:600 14px var(--font)">Envoyer les pièces corrigées</b>
+            <div class="form-grid">
+                @foreach ($p['documents'] as $d)@if ($d['check'] === 'ko')
+                    <label class="doc"><input type="file" name="{{ $d['type'] }}" accept=".pdf,.jpg,.jpeg,.png"><span class="ms">upload_file</span><b>{{ $documents[$d['type']] ?? $d['type'] }}</b><span>PDF, JPG ou PNG</span></label>
+                @endif @endforeach
+            </div>
+            <button class="btn lg" style="align-self:flex-start">Envoyer le complément</button>
+        </form>
     @endif
-    @if ($p['status'] === 'pending')<small style="color:var(--rp-muted)">Délai habituel : 48 h ouvrées. Vous serez prévenu dès la validation.</small>@endif
+    @if ($st === 'active')<a class="btn xl" href="{{ route('dashboard') }}">Accéder à mon espace</a>@endif
 </div>
 @endsection
